@@ -12,10 +12,10 @@ export default function Header() {
         <a href="#features">Features</a>
         <a href="#formats">Formats</a>
         <a href="#deploy">Deploy</a>
-        <a href="https://github.com/blackforge/embookshelf">GitHub</a>
+        <a href="https://github.com/blackforgehq/embookshelf">GitHub</a>
       </div>
 
-      <a href="https://github.com/blackforge/embookshelf" className="nav-cta">
+      <a href="https://github.com/blackforgehq/embookshelf" className="nav-cta">
         Get started
         <svg
           width="14"
