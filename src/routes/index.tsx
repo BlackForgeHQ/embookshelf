@@ -107,7 +107,7 @@ function LandingPage() {
               subscription. No compromises.
             </p>
             <div className="hero-actions">
-              <a href="https://github.com/blackforge/embookshelf" className="btn-hero">
+              <a href="https://github.com/blackforgehq/embookshelf" className="btn-hero">
                 <GitHubIcon />
                 View on GitHub
               </a>
@@ -575,7 +575,7 @@ function LandingPage() {
             Open source. Self-hosted. AGPL-3.0. Your data stays on your server.
           </p>
           <div className="cta-actions">
-            <a href="https://github.com/blackforge/embookshelf" className="btn-hero">
+            <a href="https://github.com/blackforgehq/embookshelf" className="btn-hero">
               <GitHubIcon />
               View on GitHub
             </a>
