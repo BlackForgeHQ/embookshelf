@@ -99,7 +99,7 @@ function LandingPage() {
           <div>
             <div className="hero-eyebrow">Self-hosted · Open source · AGPL-3.0</div>
             <h1 className="hero-headline">
-              Your books<br />deserve <em>a home.</em>
+              Books you own,<br /><em>shelved your way.</em>
             </h1>
             <p className="hero-sub">
               A private library for every book you own. EPUB, PDF, comics,
