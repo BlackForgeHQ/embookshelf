@@ -90,6 +90,76 @@ const GitHubIcon = () => (
   </svg>
 )
 
+type EnvVar = { name: string; def: string; note: string }
+
+const ENV_SERVER: Array<EnvVar> = [
+  {
+    name: 'DATABASE_URL',
+    def: 'postgres://localhost:5432/embookshelf',
+    note: 'Postgres is required (ADR-0023). A sqlite:// DSN refuses to boot and points at import-sqlite.',
+  },
+  { name: 'APP_URL', def: 'request origin', note: 'Public origin. Feeds the OIDC redirect URI and the email links.' },
+  {
+    name: 'EMBOOKSHELF_SECRET_KEY',
+    def: 'unset — dev only',
+    note: 'Base64 32 bytes. AES-256-GCM for provider keys, OIDC secrets, the LLM key and TTS keys at rest.',
+  },
+  { name: 'EMBOOKSHELF_PORT', def: '6060', note: 'HTTP listen port.' },
+  { name: 'ALLOWED_ORIGINS', def: '*', note: 'CORS / CSRF allow-list checked against Origin and Referer.' },
+  { name: 'MIGRATE_ON_START', def: 'true', note: 'Apply the app schema and the River job-queue migrations on boot.' },
+  { name: 'BOOKDROP_PATH', def: './bookdrop', note: 'Watched folder — the only ingest path (ADR-0018).' },
+  { name: 'DATA_PATH', def: './data', note: 'Covers and on-disk caches.' },
+]
+
+const ENV_S3: Array<EnvVar> = [
+  { name: 'EMBOOKSHELF_S3_BUCKET', def: 'unset', note: 'Shared bucket. Empty disables creating kind=s3 libraries.' },
+  { name: 'EMBOOKSHELF_S3_ENDPOINT', def: 'unset', note: 'Custom endpoint for MinIO, R2, B2, Wasabi. Scheme optional.' },
+  {
+    name: 'EMBOOKSHELF_S3_FORCE_PATH_STYLE',
+    def: 'false',
+    note: 'Path-style addressing — required by MinIO and some R2 setups.',
+  },
+  {
+    name: 'EMBOOKSHELF_S3_BOOKDROP_PREFIX',
+    def: 'unset',
+    note: 'S3 drop zone: objects under this prefix are staged into BookDrop, then deleted from the bucket.',
+  },
+  { name: 'EMBOOKSHELF_PRESIGN_TTL', def: '10m', note: 'Presigned URL lifetime for S3-backed downloads.' },
+  {
+    name: 'EMBOOKSHELF_PRESIGN_FALLBACK',
+    def: 'stream',
+    note: 'Set to presign for 302 redirects. Presign needs bucket-side CORS for the app origin.',
+  },
+  {
+    name: 'EMBOOKSHELF_S3_RENAME_GRACE',
+    def: 'max(2 × TTL, 1h)',
+    note: 'Delay before the orphan sweeper deletes old keys after an edit-time rename (ADR-0005).',
+  },
+]
+
+const ENV_OTEL: Array<EnvVar> = [
+  { name: 'OTEL_ENABLED', def: 'false', note: 'Server traces, metrics and logs over OTLP. Off means no telemetry leaves the box.' },
+  { name: 'OTEL_EXPORTER_OTLP_ENDPOINT', def: 'unset', note: 'Collector endpoint. Protocol via OTEL_EXPORTER_OTLP_PROTOCOL (grpc).' },
+  { name: 'VITE_OTEL_ENABLED', def: 'false', note: 'Browser SDK opt-in. Build-time, so it only applies to a UI you build yourself.' },
+]
+
+function EnvTable({ title, vars }: { title: string; vars: Array<EnvVar> }) {
+  return (
+    <div className="env-group">
+      <div className="env-group-title mono">{title}</div>
+      <div className="env-table">
+        {vars.map((v) => (
+          <div className="env-row" key={v.name}>
+            <div className="env-var mono">{v.name}</div>
+            <div className="env-default mono">{v.def}</div>
+            <div className="env-note">{v.note}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function LandingPage() {
   return (
     <>
@@ -97,21 +167,22 @@ function LandingPage() {
       <section className="hero">
         <div className="hero-inner">
           <div>
-            <div className="hero-eyebrow">Self-hosted · Open source · AGPL-3.0</div>
+            <div className="hero-eyebrow">v0.6.7 · Self-hosted · Open source · AGPL-3.0</div>
             <h1 className="hero-headline">
               Books you own,<br />shelved <em>your way.</em>
             </h1>
             <p className="hero-sub">
-              A private library for every book you own. EPUB, PDF, comics,
-              audiobooks — organised, readable, and fully yours. No cloud. No
-              subscription. No compromises.
+              A private library for every book you own. EPUB, PDF, comics and
+              audiobooks — organised, readable, and fully yours. Optional AI
+              reading guides and narration that can run entirely on your own
+              hardware. No cloud account. No subscription.
             </p>
             <div className="hero-actions">
-              <a href="https://github.com/blackforgehq/embookshelf" className="btn-hero">
+              <a href="https://github.com/BlackForgeHQ/embookshelf" className="btn-hero">
                 <GitHubIcon />
                 View on GitHub
               </a>
-              <a href="#deploy" className="btn-ghost">
+              <a href="#run" className="btn-ghost">
                 <svg
                   width="15"
                   height="15"
@@ -124,11 +195,11 @@ function LandingPage() {
                 >
                   <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" />
                 </svg>
-                Docker Compose
+                Run it in five minutes
               </a>
             </div>
             <p className="hero-note mono">
-              No account required · runs on any server · Kobo & KOReader sync
+              One container + Postgres · OPDS 1.2 · reMarkable · send-to-Kindle
             </p>
           </div>
 
@@ -144,28 +215,26 @@ function LandingPage() {
         <div className="stats-wrap-inner">
           <div className="stats-row">
             <div className="stat-item">
-              <div className="stat-num">
-                5<span>+</span>
-              </div>
-              <div className="stat-label">Format families</div>
-              <div className="stat-sub">EPUB, PDF, CBZ/CBR, audiobook, MOBI</div>
+              <div className="stat-num">4</div>
+              <div className="stat-label">Built-in readers</div>
+              <div className="stat-sub">EPUB, PDF, comics, audiobook</div>
             </div>
             <div className="stat-item">
-              <div className="stat-num">4</div>
-              <div className="stat-label">Metadata sources</div>
-              <div className="stat-sub">Google Books, Open Library, Amazon, embedded</div>
+              <div className="stat-num">6</div>
+              <div className="stat-label">Metadata providers</div>
+              <div className="stat-sub">Google Books, Open Library, Hardcover, Goodreads, Amazon, DuckDuckGo</div>
             </div>
             <div className="stat-item">
               <div className="stat-num">3</div>
               <div className="stat-label">Auth methods</div>
-              <div className="stat-sub">Local JWT, OIDC, reverse-proxy headers</div>
+              <div className="stat-sub">Local sessions, OIDC / SSO, reverse-proxy headers</div>
             </div>
             <div className="stat-item">
               <div className="stat-num">
                 1<span>×</span>
               </div>
               <div className="stat-label">Container</div>
-              <div className="stat-sub">Single Docker image, zero external services</div>
+              <div className="stat-sub">Single image plus Postgres — nothing else required</div>
             </div>
           </div>
         </div>
@@ -196,8 +265,10 @@ function LandingPage() {
               </svg>
               <div className="feature-h3">Built-in readers</div>
               <p className="feature-p">
-                PDF, EPUB, CBX, and audiobook readers — all in the browser.
-                Custom fonts, theme and layout preferences saved per user.
+                EPUB, PDF, comic and audiobook readers, all in the browser. One
+                resume token per book covers every format — CFI for EPUB, page
+                for PDF, timestamp for audio — so you pick up where you left off
+                whichever way you were consuming it.
               </p>
             </div>
 
@@ -213,11 +284,12 @@ function LandingPage() {
               >
                 <path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
               </svg>
-              <div className="feature-h3">Rich metadata</div>
+              <div className="feature-h3">Metadata, six providers</div>
               <p className="feature-p">
-                Auto-fetch covers, descriptions, series info, and ratings from
-                Google Books, Open Library, and Amazon. Edit everything
-                manually.
+                Covers, descriptions, series and ratings streamed in over SSE as
+                each provider answers. Per-field padlocks keep automation off the
+                fields you curated by hand, and every edit is written back to a
+                JSON sidecar and a Calibre-compatible OPF.
               </p>
             </div>
 
@@ -233,10 +305,11 @@ function LandingPage() {
               >
                 <path d="M13 10V3L4 14h7v7l9-11h-7z" />
               </svg>
-              <div className="feature-h3">Magic shelves</div>
+              <div className="feature-h3">Smart shelves</div>
               <p className="feature-p">
-                Rule-based dynamic shelves that auto-populate: "Essays, rated
-                4★+" or "Unread, added this year". They update themselves.
+                Rule-based shelves that populate themselves — "essays rated 4★+",
+                "unread, added this year" — alongside hand-curated ones. Both get
+                an accent colour and a Lucide icon.
               </p>
             </div>
 
@@ -255,8 +328,9 @@ function LandingPage() {
               </svg>
               <div className="feature-h3">BookDrop ingest</div>
               <p className="feature-p">
-                Watch a folder. Drop files in. embookshelf detects, extracts
-                metadata, fetches covers, and queues them for your review.
+                Watch a folder, drag files onto the page, or point it at an S3
+                prefix. embookshelf extracts metadata and a cover, then queues
+                the file for your approval before anything enters the library.
               </p>
             </div>
 
@@ -270,13 +344,59 @@ function LandingPage() {
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
-                <rect x="5" y="2" width="14" height="20" rx="2" />
-                <path d="M12 18h.01" />
+                <path d="M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z" />
+                <path d="M18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z" />
               </svg>
-              <div className="feature-h3">Device sync</div>
+              <div className="feature-h3">Reading guides</div>
               <p className="feature-p">
-                Full Kobo sync — library, progress, shelves, and thumbnails.
-                KOReader progress sync. OPDS for anything else.
+                An LLM-written orientation per book: what it is about, who it
+                suits, who should skip it. Any OpenAI-compatible endpoint works,
+                so a local Ollama keeps every book on your own hardware. Off by
+                default; generation is always a button someone presses.
+              </p>
+            </div>
+
+            <div className="feature-card">
+              <svg
+                className="feature-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M12 2a3 3 0 013 3v6a3 3 0 01-6 0V5a3 3 0 013-3z" />
+                <path d="M19 10a7 7 0 01-14 0M12 17v4" />
+              </svg>
+              <div className="feature-h3">Audiobook narration</div>
+              <p className="feature-p">
+                Read an EPUB aloud and save it beside the book as an MP3 with
+                chapter marks. OpenAI-compatible, ElevenLabs or Azure Speech —
+                or a local Kokoro for free. Admin-only, one book at a time,
+                priced in front of you before the run starts.
+              </p>
+            </div>
+
+            <div className="feature-card">
+              <svg
+                className="feature-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" />
+                <path d="M14 2v6h6M9 13h6M9 17h4" />
+              </svg>
+              <div className="feature-h3">Converter extension</div>
+              <p className="feature-p">
+                An optional sidecar image that turns a PDF into Markdown — and
+                from there into a generated EPUB. It classifies the PDF first and
+                refuses scanned or sparse files loudly instead of producing
+                nonsense. Everything else works without it.
               </p>
             </div>
 
@@ -294,10 +414,34 @@ function LandingPage() {
                 <circle cx="9" cy="7" r="4" />
                 <path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75" />
               </svg>
-              <div className="feature-h3">Multi-user</div>
+              <div className="feature-h3">Multi-user &amp; SSO</div>
               <p className="feature-p">
-                Per-user shelves, reading progress, annotations, and
-                preferences. Admin and user roles. OIDC for your home IdP.
+                Per-user shelves, progress, annotations and preferences. OIDC for
+                Google, GitHub or your own IdP with PKCE on every flow, plus
+                forward auth for Authelia, oauth2-proxy, Traefik and Cloudflare
+                Access. Admin invites and password reset ride the SMTP transport.
+              </p>
+            </div>
+
+            <div className="feature-card">
+              <svg
+                className="feature-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <ellipse cx="12" cy="6" rx="8" ry="3" />
+                <path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6" />
+              </svg>
+              <div className="feature-h3">Local disk or S3</div>
+              <p className="feature-p">
+                Every byte of every book flows through one storage seam. A
+                library is backed by the filesystem or by S3 — MinIO, R2, B2,
+                AWS — with presigned delivery, and edit-time renames copy first
+                so links issued a minute ago still resolve.
               </p>
             </div>
           </div>
@@ -314,9 +458,10 @@ function LandingPage() {
                 Every format<br />you actually have.
               </h2>
               <p className="section-sub">
-                Most digital libraries are EPUB-centric. embookshelf treats
-                every format as first-class, with a dedicated reader and
-                metadata extractor for each.
+                Most digital libraries are EPUB-centric. embookshelf ingests nine
+                file types — metadata, cover and all — and reads four of them in
+                the browser with a dedicated reader each. The rest download and
+                serve over OPDS.
               </p>
               <div className="ornament">
                 <div className="ornament-line" />
@@ -328,18 +473,13 @@ function LandingPage() {
               <div className="format-list">
                 <div className="format-item">
                   <span className="format-badge epub">EPUB</span>
-                  <span className="format-name">EPUB 2 & 3</span>
-                  <span className="format-note">Custom fonts · reflowable</span>
+                  <span className="format-name">EPUB 2 &amp; 3</span>
+                  <span className="format-note">Paginated · TOC · CFI resume</span>
                 </div>
                 <div className="format-item">
                   <span className="format-badge pdf">PDF</span>
                   <span className="format-name">PDF</span>
-                  <span className="format-note">pdf.js · per-page canvas</span>
-                </div>
-                <div className="format-item">
-                  <span className="format-badge">MOBI</span>
-                  <span className="format-name">MOBI · AZW3 · FB2</span>
-                  <span className="format-note">Metadata extraction</span>
+                  <span className="format-note">pdf.js · → Markdown &amp; EPUB</span>
                 </div>
                 <div className="format-item">
                   <span className="format-badge cbz">CBZ</span>
@@ -349,7 +489,12 @@ function LandingPage() {
                 <div className="format-item">
                   <span className="format-badge audio">M4B</span>
                   <span className="format-name">MP3 · M4A · M4B</span>
-                  <span className="format-note">Chapter nav · playback speed</span>
+                  <span className="format-note">Chapter nav · range requests</span>
+                </div>
+                <div className="format-item">
+                  <span className="format-badge">MOBI</span>
+                  <span className="format-name">MOBI · AZW3 · FB2</span>
+                  <span className="format-note">Metadata + cover · download / OPDS</span>
                 </div>
               </div>
             </div>
@@ -376,7 +521,7 @@ function LandingPage() {
                 </li>
                 <li>
                   <CheckIcon />
-                  Table of contents sidebar, bookmarks, highlights
+                  Table of contents sidebar, highlights, margin notes
                 </li>
                 <li>
                   <CheckIcon />
@@ -384,7 +529,11 @@ function LandingPage() {
                 </li>
                 <li>
                   <CheckIcon />
-                  Reading session tracking, time estimates
+                  Reading sessions feed a stats heatmap, live over SSE
+                </li>
+                <li>
+                  <CheckIcon />
+                  A narrated EPUB gets a Read / Listen switch, same book
                 </li>
               </ul>
             </div>
@@ -431,47 +580,128 @@ function LandingPage() {
         </div>
       </section>
 
+      {/* AI, ON YOUR TERMS */}
+      <section className="section section-alt" id="ai">
+        <div className="section-inner">
+          <div className="two-col">
+            <div>
+              <div className="section-label">AI features</div>
+              <h2 className="section-h2">
+                Optional AI,<br />on your own hardware.
+              </h2>
+              <p className="section-sub">
+                Reading guides, narration and PDF conversion are all off by
+                default and all configured in the admin UI — not by env var — so
+                credentials are encrypted at rest and change without a restart.
+                Point them at a local model and nothing leaves your machine.
+              </p>
+              <div className="deploy-note" style={{ marginTop: '24px' }}>
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="var(--color-editorial-accent)"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="M12 16v-4M12 8h.01" />
+                </svg>
+                <span>
+                  Every panel has a <strong>Test connection</strong> button that
+                  spends one short request, so a wrong key surfaces now rather
+                  than forty minutes into a run.
+                </span>
+              </div>
+            </div>
+            <div>
+              <div className="ai-list">
+                <div className="ai-item">
+                  <div className="ai-head">
+                    <span className="ai-name">Reading guides</span>
+                    <span className="ai-tag mono">Settings → Reading guides</span>
+                  </div>
+                  <p className="ai-desc">
+                    Base URL, model, credential, guide language, and how much book
+                    text to send. Any OpenAI-compatible endpoint — Ollama, vLLM,
+                    OpenAI, whatever answers the shape. Run it per book, or as an
+                    admin run over the library that shows a token estimate first.
+                  </p>
+                </div>
+                <div className="ai-item">
+                  <div className="ai-head">
+                    <span className="ai-name">Audiobook narration</span>
+                    <span className="ai-tag mono">Settings → Audiobooks</span>
+                  </div>
+                  <p className="ai-desc">
+                    One engine — OpenAI-compatible, ElevenLabs or Azure Speech —
+                    with a key, a model and a voice. <em>Load voices</em> lists
+                    what the engine really offers. EPUB only; the MP3 lands beside
+                    the book with chapter marks a podcast player can read.
+                  </p>
+                </div>
+                <div className="ai-item">
+                  <div className="ai-head">
+                    <span className="ai-name">Converter sidecar</span>
+                    <span className="ai-tag mono">Settings → Converter</span>
+                  </div>
+                  <p className="ai-desc">
+                    A separate image on the compose-internal network. Point the
+                    panel at <code>http://converter:6070</code> and a PDF gains a
+                    Markdown rendition — which is what a reading guide for a PDF
+                    feeds on — plus an optional generated EPUB.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* DEPLOY */}
-      <section className="section section-alt" id="deploy">
+      <section className="section" id="deploy">
         <div className="section-inner">
           <div className="two-col">
             <div>
               <div className="section-label">Deploy</div>
               <h2 className="section-h2">
-                On your server,<br />in five minutes.
+                One image,<br />one database.
               </h2>
               <p className="section-sub">
-                One Docker image. Point it at your book directory. Open your
-                browser. That's it. No external services, no account, no
-                telemetry unless you opt in.
+                The UI is embedded in the Go binary — no Node runtime in
+                production. Postgres is the only external dependency, and the
+                bundled compose file brings its own. Nothing phones home unless
+                you turn OpenTelemetry on.
               </p>
               <div className="sync-list" style={{ marginTop: '28px' }}>
                 <div className="sync-item">
                   <span className="sync-dot" style={{ background: 'oklch(0.58 0.12 140)' }} />
                   <div>
                     <div className="sync-name">Docker Compose</div>
-                    <div className="sync-desc">Recommended · single container</div>
+                    <div className="sync-desc">Recommended · app + Postgres, behind your proxy</div>
                   </div>
                 </div>
                 <div className="sync-item">
                   <span className="sync-dot" style={{ background: 'var(--color-editorial-accent)' }} />
                   <div>
-                    <div className="sync-name">Kubernetes</div>
-                    <div className="sync-desc">Helm chart provided</div>
+                    <div className="sync-name">Existing Postgres</div>
+                    <div className="sync-desc">docker run with DATABASE_URL</div>
                   </div>
                 </div>
                 <div className="sync-item">
                   <span className="sync-dot" style={{ background: 'oklch(0.58 0.015 250)' }} />
                   <div>
-                    <div className="sync-name">Podman</div>
-                    <div className="sync-desc">Rootless containers</div>
+                    <div className="sync-name">Converter profile</div>
+                    <div className="sync-desc">--profile converter · optional sidecar</div>
                   </div>
                 </div>
                 <div className="sync-item">
                   <span className="sync-dot" style={{ background: 'var(--color-ink-4)' }} />
                   <div>
-                    <div className="sync-name">Bare metal</div>
-                    <div className="sync-desc">Single binary, MariaDB</div>
+                    <div className="sync-name">Single binary</div>
+                    <div className="sync-desc">make build → ./tmp/embookshelf</div>
                   </div>
                 </div>
               </div>
@@ -479,15 +709,17 @@ function LandingPage() {
 
             <div>
               <div className="deploy-block">
-                <div className="deploy-label">compose.yml</div>
+                <div className="deploy-label">compose.prod.yml (excerpt)</div>
                 <pre className="deploy-code">
-                  <span className="comment"># Minimum working config</span>
-                  {'\n'}services:{'\n'}  embookshelf:{'\n'}    image: <span className="accent">ghcr.io/embookshelf/embookshelf</span>
-                  {'\n'}    ports: ["<span className="green">6060</span>:6060"]{'\n'}    volumes:{'\n'}      - <span className="accent">./books:/books</span>
-                  {'\n'}      - <span className="accent">./data:/app/data</span>
-                  {'\n'}    environment:{'\n'}      DISK_TYPE: LOCAL{'\n'}      DATABASE_URL: <span className="green">sqlite:///app/data/db</span>
-                  {'\n\n'}<span className="comment"># docker compose up -d</span>
-                  {'\n'}<span className="comment"># Open http://localhost:6060</span>
+                  <span className="comment"># The whole stack: app + Postgres</span>
+                  {'\n'}services:{'\n'}  embookshelf:{'\n'}    image: <span className="accent">ghcr.io/blackforgehq/embookshelf:latest</span>
+                  {'\n'}    ports: ["<span className="green">127.0.0.1:6060</span>:6060"]{'\n'}    environment:{'\n'}      DATABASE_URL: <span className="green">postgres://…@postgres-embookshelf:5432/embookshelf</span>
+                  {'\n'}      APP_URL: <span className="green">https://books.example.com</span>
+                  {'\n'}      EMBOOKSHELF_SECRET_KEY: <span className="green">${'{'}EMBOOKSHELF_SECRET_KEY{'}'}</span>
+                  {'\n'}    volumes:{'\n'}      - <span className="accent">embookshelf_data:/data</span>
+                  {'\n'}      - <span className="accent">embookshelf_bookdrop:/bookdrop</span>
+                  {'\n\n'}  postgres-embookshelf:{'\n'}    image: <span className="accent">postgres:16-alpine</span>
+                  {'\n\n'}<span className="comment"># docker compose -f compose.prod.yml up -d</span>
                 </pre>
               </div>
               <div className="deploy-note">
@@ -504,46 +736,232 @@ function LandingPage() {
                   <circle cx="12" cy="12" r="10" />
                   <path d="M12 8v4l3 3" />
                 </svg>
-                <span>Minimum 512 MB RAM. Recommended 1 GB+ for large libraries.</span>
+                <span>
+                  The app image is distroless/nonroot (uid 65532) and binds to
+                  loopback, so your reverse proxy is the only thing exposed.
+                </span>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* DEVICE SYNC */}
-      <section className="section sync-section">
+      {/* RUN IT */}
+      <section className="section section-alt" id="run">
         <div className="section-inner">
-          <div className="section-label" style={{ textAlign: 'center' }}>Device sync</div>
+          <div className="section-label">Run it</div>
+          <h2 className="section-h2">From nothing to a shelf, in four steps.</h2>
+          <p className="section-sub">
+            Clone the repo for the compose file, or lift the excerpt above into
+            your own stack. Schema migrations apply on boot.
+          </p>
+
+          <div className="run-cols">
+            <div>
+              <div className="run-heading mono">Production</div>
+              <ol className="steps">
+                <li className="step">
+                  <span className="step-num mono">1</span>
+                  <div className="step-body">
+                    <div className="step-title">Write a .env next to the compose file</div>
+                    <pre className="step-code mono">{`POSTGRES_PASSWORD=$(openssl rand -hex 24)
+APP_URL=https://books.example.com
+SESSION_SECRET=$(openssl rand -hex 32)
+EMBOOKSHELF_SECRET_KEY=$(openssl rand -base64 32)`}</pre>
+                    <div className="step-note">
+                      All four are required — the compose file refuses to start
+                      without them. Keep <code>EMBOOKSHELF_SECRET_KEY</code>: it
+                      decrypts every stored credential, and it belongs in your
+                      backups alongside the database.
+                    </div>
+                  </div>
+                </li>
+                <li className="step">
+                  <span className="step-num mono">2</span>
+                  <div className="step-body">
+                    <div className="step-title">Bring the stack up</div>
+                    <pre className="step-code mono">{`docker compose -f compose.prod.yml up -d`}</pre>
+                    <div className="step-note">
+                      Add <code>--profile converter</code> to also start the
+                      PDF-to-Markdown sidecar, then point{' '}
+                      <strong>Settings → Converter</strong> at{' '}
+                      <code>http://converter:6070</code>.
+                    </div>
+                  </div>
+                </li>
+                <li className="step">
+                  <span className="step-num mono">3</span>
+                  <div className="step-body">
+                    <div className="step-title">Open the app and claim the admin account</div>
+                    <div className="step-note">
+                      First signup at your <code>APP_URL</code> becomes the
+                      admin. Then create a library in{' '}
+                      <strong>Settings → Libraries</strong> — one root per
+                      library, fixed at creation, local disk or S3.
+                    </div>
+                  </div>
+                </li>
+                <li className="step">
+                  <span className="step-num mono">4</span>
+                  <div className="step-body">
+                    <div className="step-title">Drop books in</div>
+                    <div className="step-note">
+                      Copy files into the bookdrop volume, drag them onto the
+                      BookDrop page, or write them to an S3 prefix. They surface
+                      for review; approving moves the file into the library.
+                    </div>
+                  </div>
+                </li>
+              </ol>
+            </div>
+
+            <div>
+              <div className="run-heading mono">Development</div>
+              <ol className="steps">
+                <li className="step">
+                  <span className="step-num mono">1</span>
+                  <div className="step-body">
+                    <div className="step-title">Prerequisites</div>
+                    <div className="step-note">Go 1.25, Bun 1.x, Docker.</div>
+                  </div>
+                </li>
+                <li className="step">
+                  <span className="step-num mono">2</span>
+                  <div className="step-body">
+                    <div className="step-title">One-time setup</div>
+                    <pre className="step-code mono">{`make db-up        # start Postgres
+make ui-install   # bun install in ui/
+make converter-up # optional sidecar on :6070`}</pre>
+                  </div>
+                </li>
+                <li className="step">
+                  <span className="step-num mono">3</span>
+                  <div className="step-body">
+                    <div className="step-title">Iterate</div>
+                    <pre className="step-code mono">{`make up   # Go on :6060 + Vite on :5173`}</pre>
+                    <div className="step-note">
+                      Open <code>http://localhost:5173</code>. Vite proxies{' '}
+                      <code>/api</code>, <code>/opds</code> and{' '}
+                      <code>/events</code> to the Go server, so cookies and SSE
+                      keep flowing. <code>make seed</code> gives you{' '}
+                      <code>admin@local / changeme</code>.
+                    </div>
+                  </div>
+                </li>
+                <li className="step">
+                  <span className="step-num mono">4</span>
+                  <div className="step-body">
+                    <div className="step-title">Build the single binary</div>
+                    <pre className="step-code mono">{`make build && ./tmp/embookshelf`}</pre>
+                    <div className="step-note">
+                      The SPA is compiled into <code>internal/staticfs/dist</code>{' '}
+                      and embedded — the result ships without Node or Bun.
+                    </div>
+                  </div>
+                </li>
+              </ol>
+            </div>
+          </div>
+
+          <div className="callout">
+            <div className="callout-title">Coming from a SQLite install?</div>
+            <p className="callout-body">
+              embookshelf has been Postgres-only since ADR-0023, and this release
+              refuses to boot on a <code>sqlite://</code> DSN. Migrate in one
+              command, into an empty database:
+            </p>
+            <pre className="step-code mono">{`DATABASE_URL='postgres://user:pass@host:5432/embookshelf' \\
+  embookshelf import-sqlite --from ./data/embookshelf.db`}</pre>
+            <p className="callout-body">
+              Queued background jobs don't transfer — trigger a library scan
+              afterwards.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* CONFIGURATION */}
+      <section className="section" id="config">
+        <div className="section-inner">
+          <div className="section-label">Configuration</div>
+          <h2 className="section-h2">Env for the machine. UI for everything else.</h2>
+          <p className="section-sub">
+            Metadata providers, OIDC, SMTP, reading guides, audiobooks and the
+            converter are configured in the admin UI and stored in{' '}
+            <code>app_settings</code> — changeable without a restart, encrypted
+            at rest. The env vars below are the ones the process needs before it
+            can serve a request. All are optional unless noted.
+          </p>
+
+          <EnvTable title="Server / database" vars={ENV_SERVER} />
+          <EnvTable title="S3 storage — only for kind=s3 libraries" vars={ENV_S3} />
+          <EnvTable title="OpenTelemetry — off unless you ask for it" vars={ENV_OTEL} />
+
+          <div className="callout">
+            <div className="callout-title">What changed recently</div>
+            <ul className="callout-list">
+              <li>
+                <strong>Postgres only.</strong> The dual-dialect machinery, FTS5
+                search and the polling queue are gone; jobs run on River inside
+                the same database. A <code>sqlite://</code> DSN now refuses to
+                boot.
+              </li>
+              <li>
+                <strong>AI panels replaced env vars.</strong> Reading guides,
+                audiobooks and the converter each live in Settings.{' '}
+                <code>EMBOOKSHELF_SECRET_KEY</code> is the only variable they
+                care about — it encrypts the keys you paste in.
+              </li>
+              <li>
+                <strong>S3 BookDrop.</strong> Set{' '}
+                <code>EMBOOKSHELF_S3_BOOKDROP_PREFIX</code> and objects written
+                to that prefix are staged like local drops. Polls once a minute
+                by default; every tick is a billable LIST.
+              </li>
+              <li>
+                <strong>Comics are readable, not just shelved.</strong> CBR and
+                CB7 join CBZ in the web reader, and FB2, MOBI and AZW3 ingest
+                with metadata and covers.
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      {/* DEVICE SYNC */}
+      <section className="section sync-section section-alt">
+        <div className="section-inner">
+          <div className="section-label" style={{ textAlign: 'center' }}>Off the server</div>
           <h2 className="section-h2">
-            Reads on every device,<br />progress everywhere.
+            Your books travel<br />on open protocols.
           </h2>
           <p className="section-sub">
-            embookshelf speaks the protocols your devices already understand.
+            No proprietary client to install. The catalog speaks OPDS, and files
+            are files.
           </p>
           <div className="sync-grid-wrap">
             <div className="sync-list">
               <div className="sync-item sync-card">
-                <span className="sync-dot" style={{ background: 'oklch(0.48 0.095 45)' }} />
-                <div className="sync-name">Kobo</div>
+                <span className="sync-dot" style={{ background: 'oklch(0.45 0.055 115)' }} />
+                <div className="sync-name">OPDS 1.2</div>
                 <div className="sync-desc">
-                  Full sync — library, progress, shelves, thumbnails
+                  Basic Auth catalog — KOReader, Moon+, FBReader, Marvin, Aldiko
                 </div>
               </div>
               <div className="sync-item sync-card">
+                <span className="sync-dot" style={{ background: 'oklch(0.48 0.095 45)' }} />
+                <div className="sync-name">reMarkable Paper Pro</div>
+                <div className="sync-desc">Pair with a one-time code, push from the book page</div>
+              </div>
+              <div className="sync-item sync-card">
                 <span className="sync-dot" style={{ background: 'oklch(0.38 0.048 210)' }} />
-                <div className="sync-name">KOReader</div>
-                <div className="sync-desc">Reading progress sync</div>
+                <div className="sync-name">Send to Kindle</div>
+                <div className="sync-desc">Your SMTP transport, EPUB and PDF</div>
               </div>
               <div className="sync-item sync-card">
-                <span className="sync-dot" style={{ background: 'oklch(0.45 0.055 115)' }} />
-                <div className="sync-name">OPDS</div>
-                <div className="sync-desc">Moon+, FBReader, Aldiko, Marvin</div>
-              </div>
-              <div className="sync-item sync-card">
-                <span className="sync-dot" style={{ background: 'oklch(0.38 0.055 340)' }} />
-                <div className="sync-name">Hardcover</div>
-                <div className="sync-desc">Reading status & wishlist</div>
+                <span className="sync-dot" style={{ background: 'var(--color-ink-4)' }} />
+                <div className="sync-name">Planned</div>
+                <div className="sync-desc">Kobo sync, KOReader progress — driver interface is in place</div>
               </div>
             </div>
           </div>
@@ -575,16 +993,16 @@ function LandingPage() {
             Open source. Self-hosted. AGPL-3.0. Your data stays on your server.
           </p>
           <div className="cta-actions">
-            <a href="https://github.com/blackforgehq/embookshelf" className="btn-hero">
+            <a href="https://github.com/BlackForgeHQ/embookshelf" className="btn-hero">
               <GitHubIcon />
               View on GitHub
             </a>
-            <a href="#deploy" className="btn-ghost">
+            <a href="#run" className="btn-ghost">
               Quick-start guide
             </a>
           </div>
-          <p className="cta-note">
-            booklore/embookshelf · docker pull ghcr.io/embookshelf/embookshelf
+          <p className="cta-note mono">
+            docker pull ghcr.io/blackforgehq/embookshelf:latest
           </p>
         </div>
       </section>

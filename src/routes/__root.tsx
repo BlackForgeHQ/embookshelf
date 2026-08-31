@@ -18,7 +18,7 @@ export const Route = createRootRoute({
       {
         name: 'description',
         content:
-          'A self-hosted private library for every book you own. EPUB, PDF, comics, audiobooks — organised, readable, and fully yours. No cloud. No subscription. No compromises.',
+          'A self-hosted private library for every book you own. EPUB, PDF, comics and audiobooks, optional AI reading guides and narration on your own hardware. One container plus Postgres. No cloud account, no subscription.',
       },
     ],
     links: [
