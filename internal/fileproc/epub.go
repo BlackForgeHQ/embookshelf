@@ -3,12 +3,9 @@
 package fileproc
 
 import (
-	"archive/zip"
 	"context"
 	"encoding/xml"
 	"fmt"
-	"io"
-	"path"
 	"strings"
 
 	"github.com/blackforge/embookshelf/internal/storage"
@@ -74,23 +71,13 @@ type opfItem struct {
 func (EPUBProcessor) Extract(ctx context.Context, src storage.Source) (Metadata, error) {
 	_ = ctx
 
-	zr, err := zip.NewReader(src, src.Size())
-	if err != nil {
-		return Metadata{}, fmt.Errorf("open epub: %w", err)
-	}
-	// zr is *zip.Reader (not *zip.ReadCloser); no Close needed.
 	// The caller is responsible for closing the Source.
-
-	opfPath, err := rootfilePath(zr)
+	e, err := openEPUB(src)
 	if err != nil {
 		return Metadata{}, err
 	}
-	opfBytes, err := readZipFile(zr, opfPath)
-	if err != nil {
-		return Metadata{}, fmt.Errorf("read opf: %w", err)
-	}
 	var pkg opfPackage
-	if err := xml.Unmarshal(opfBytes, &pkg); err != nil {
+	if err := xml.Unmarshal(e.opf, &pkg); err != nil {
 		return Metadata{}, fmt.Errorf("parse opf: %w", err)
 	}
 
@@ -118,7 +105,7 @@ func (EPUBProcessor) Extract(ctx context.Context, src storage.Source) (Metadata,
 	// document was stored XSS (#330). The type comes from the bytes, and
 	// bytes that are not a recognized image leave the book cover-less.
 	if href := findCover(pkg); href != "" {
-		if b, err := readCover(zr, opfPath, href); err == nil {
+		if b, err := e.read(e.resolve(href)); err == nil {
 			m.setCover(b)
 		}
 	}
@@ -156,44 +143,4 @@ func findCover(pkg opfPackage) (href string) {
 		}
 	}
 	return ""
-}
-
-// readCover resolves href against the OPF's directory and reads the image
-// bytes out of the archive.
-func readCover(zr *zip.Reader, opfPath, href string) ([]byte, error) {
-	opfDir := path.Dir(opfPath)
-	entry := path.Clean(path.Join(opfDir, href))
-	return readZipFile(zr, entry)
-}
-
-func rootfilePath(zr *zip.Reader) (string, error) {
-	b, err := readZipFile(zr, "META-INF/container.xml")
-	if err != nil {
-		return "", fmt.Errorf("read container.xml: %w", err)
-	}
-	var c containerXML
-	if err := xml.Unmarshal(b, &c); err != nil {
-		return "", fmt.Errorf("parse container.xml: %w", err)
-	}
-	for _, rf := range c.Rootfiles {
-		if strings.HasSuffix(rf.FullPath, ".opf") {
-			return rf.FullPath, nil
-		}
-	}
-	return "", fmt.Errorf("no .opf rootfile found")
-}
-
-func readZipFile(zr *zip.Reader, name string) ([]byte, error) {
-	name = path.Clean(name)
-	for _, f := range zr.File {
-		if path.Clean(f.Name) == name {
-			rc, err := f.Open()
-			if err != nil {
-				return nil, err
-			}
-			defer func() { _ = rc.Close() }()
-			return io.ReadAll(rc)
-		}
-	}
-	return nil, fmt.Errorf("%s not in archive", name)
 }

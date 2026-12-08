@@ -3,9 +3,7 @@
 package fileproc
 
 import (
-	"archive/zip"
 	"context"
-	"encoding/xml"
 	"fmt"
 	"path"
 	"strings"
@@ -72,50 +70,32 @@ func (o SegmentOptions) maxChars() int {
 //
 // Returns ErrNoReadableText when nothing in the spine yields prose.
 func ExtractEPUBSegments(ctx context.Context, src storage.Source, opts SegmentOptions) ([]Segment, error) {
-	zr, err := zip.NewReader(src, src.Size())
-	if err != nil {
-		return nil, fmt.Errorf("open epub: %w", err)
-	}
-	opfPath, err := rootfilePath(zr)
+	e, err := openEPUB(src)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := readZipFile(zr, opfPath)
+	items, err := e.spine()
 	if err != nil {
-		return nil, fmt.Errorf("read opf: %w", err)
+		return nil, err
 	}
-	var doc opfSpineDoc
-	if err := xml.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("parse opf: %w", err)
-	}
-
-	byID := make(map[string]opfItem, len(doc.Manifest.Items))
-	for _, it := range doc.Manifest.Items {
-		byID[it.ID] = it
-	}
-	base := path.Dir(opfPath)
-	titles := tocTitles(zr, base, doc.Manifest.Items)
-	skip := frontMatterPaths(base, doc)
 
 	var segs []Segment
 	chapterIndex := 0
 	offset := 0
-	for _, ref := range doc.Spine.ItemRefs {
+	for _, item := range items {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		item, ok := byID[ref.IDRef]
-		if !ok || !textualMediaTypes[item.MediaType] {
+		// Front matter is text for a reading guide and noise for a
+		// narrator (ADR-0028 §4).
+		if item.frontMatter {
 			continue
 		}
-		docPath := path.Join(base, item.Href)
-		if skip[docPath] {
-			continue
-		}
-		payload, rerr := readZipFile(zr, docPath)
+		payload, rerr := e.read(item.path)
 		if rerr != nil {
-			// A spine entry pointing at a missing file is a broken book,
-			// not a broken reader — narrate the rest of it.
+			// A spine entry pointing at a missing file, or at one past
+			// the read cap, is a broken book, not a broken reader —
+			// narrate the rest of it.
 			continue
 		}
 
@@ -126,7 +106,7 @@ func ExtractEPUBSegments(ctx context.Context, src storage.Source, opts SegmentOp
 			continue
 		}
 
-		title := titles[docPath]
+		title := item.title
 		if title == "" {
 			// Plenty of books leave documents out of the table of contents.
 			// The drawer still needs a stable label, numbered by position

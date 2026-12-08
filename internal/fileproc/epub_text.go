@@ -3,13 +3,11 @@
 package fileproc
 
 import (
-	"archive/zip"
 	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"math"
-	"path"
 	"strings"
 
 	"github.com/blackforge/embookshelf/internal/storage"
@@ -116,52 +114,33 @@ type textDoc struct {
 // walkEPUBText is ExtractEPUBText's body, also reporting where each
 // contributing document starts — the one walk both the text and the
 // outline come from.
+//
+// Every spine document counts, front matter included: a reading guide or
+// an MCP client is served by the table of contents narration skips.
 func walkEPUBText(ctx context.Context, src storage.Source, limit int64) (string, bool, []textDoc, error) {
-	zr, err := zip.NewReader(src, src.Size())
-	if err != nil {
-		return "", false, nil, fmt.Errorf("open epub: %w", err)
-	}
-	opfPath, err := rootfilePath(zr)
+	e, err := openEPUB(src)
 	if err != nil {
 		return "", false, nil, err
 	}
-	raw, err := readZipFile(zr, opfPath)
+	items, err := e.spine()
 	if err != nil {
-		return "", false, nil, fmt.Errorf("read opf: %w", err)
+		return "", false, nil, err
 	}
-	var doc opfSpineDoc
-	if err := xml.Unmarshal(raw, &doc); err != nil {
-		return "", false, nil, fmt.Errorf("parse opf: %w", err)
-	}
-
-	byID := make(map[string]opfItem, len(doc.Manifest.Items))
-	for _, it := range doc.Manifest.Items {
-		byID[it.ID] = it
-	}
-	// Hrefs are relative to the OPF's own directory, not the archive root.
-	// Most EPUBs nest their OPF, so resolving against the root instead
-	// makes every chapter unreadable.
-	base := path.Dir(opfPath)
-	titles := tocTitles(zr, base, doc.Manifest.Items)
 
 	var (
 		b         strings.Builder
 		docs      []textDoc
 		truncated bool
 	)
-	for _, ref := range doc.Spine.ItemRefs {
+	for _, item := range items {
 		if err := ctx.Err(); err != nil {
 			return "", false, nil, err
 		}
-		item, ok := byID[ref.IDRef]
-		if !ok || !textualMediaTypes[item.MediaType] {
-			continue
-		}
-		docPath := path.Join(base, item.Href)
-		payload, err := readZipFile(zr, docPath)
+		payload, err := e.read(item.path)
 		if err != nil {
-			// A spine entry pointing at a missing file is a broken book,
-			// not a broken reader — take what the rest of it gives.
+			// A spine entry pointing at a missing file, or at one past
+			// the read cap, is a broken book, not a broken reader — take
+			// what the rest of it gives.
 			continue
 		}
 		before := int64(b.Len())
@@ -173,7 +152,7 @@ func walkEPUBText(ctx context.Context, src storage.Source, limit int64) (string,
 			if before > 0 {
 				start++
 			}
-			docs = append(docs, textDoc{title: titles[docPath], start: start})
+			docs = append(docs, textDoc{title: item.title, start: start})
 		}
 		if bound {
 			truncated = true

@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -206,7 +208,7 @@ func TestRezipEPUB_PreservesNonTouchedEntries(t *testing.T) {
 		t.Errorf("mimetype method=%v want Store", zr2.File[0].Method)
 	}
 
-	chapterBytes, err := readZipFile(zr2, "OEBPS/chapter1.xhtml")
+	chapterBytes, err := zipEntry(zr2, "OEBPS/chapter1.xhtml")
 	if err != nil {
 		t.Fatalf("read chapter: %v", err)
 	}
@@ -214,7 +216,7 @@ func TestRezipEPUB_PreservesNonTouchedEntries(t *testing.T) {
 		t.Error("chapter contents lost in rezip")
 	}
 
-	opfBytes, err := readZipFile(zr2, opfPath)
+	opfBytes, err := zipEntry(zr2, opfPath)
 	if err != nil {
 		t.Fatalf("read opf: %v", err)
 	}
@@ -222,7 +224,7 @@ func TestRezipEPUB_PreservesNonTouchedEntries(t *testing.T) {
 		t.Error("OPF not rewritten")
 	}
 
-	coverBytes, err := readZipFile(zr2, "OEBPS/cover.jpg")
+	coverBytes, err := zipEntry(zr2, "OEBPS/cover.jpg")
 	if err != nil {
 		t.Fatalf("read cover: %v", err)
 	}
@@ -291,4 +293,19 @@ func TestEPUBEmbedder_Embed_CoverReplaced(t *testing.T) {
 	if !bytes.Contains(m.CoverBytes, []byte("NEW_COVER_BYTES_PATTERN")) {
 		t.Errorf("cover not replaced; got=%q", m.CoverBytes)
 	}
+}
+
+// zipEntry reads one entry of a rewritten archive by name.
+func zipEntry(zr *zip.Reader, name string) ([]byte, error) {
+	for _, f := range zr.File {
+		if f.Name == name {
+			rc, err := f.Open()
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = rc.Close() }()
+			return io.ReadAll(rc)
+		}
+	}
+	return nil, fmt.Errorf("%s not in archive", name)
 }
