@@ -9,7 +9,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"path"
 	"strings"
 
 	"github.com/blackforge/embookshelf/internal/storage"
@@ -226,21 +225,12 @@ func writeBytes(zw *zip.Writer, name string, data []byte) error {
 func (EPUBEmbedder) Embed(ctx context.Context, src storage.Source, in EmbedInput) ([]byte, error) {
 	_ = ctx
 
-	zr, err := zip.NewReader(src, src.Size())
-	if err != nil {
-		return nil, fmt.Errorf("open epub: %w", err)
-	}
-
-	opfPath, err := rootfilePath(zr)
+	e, err := openEPUB(src)
 	if err != nil {
 		return nil, err
 	}
-	opfBytes, err := readZipFile(zr, opfPath)
-	if err != nil {
-		return nil, fmt.Errorf("read opf: %w", err)
-	}
 
-	newOPF, err := mutateOPF(opfBytes, in)
+	newOPF, err := mutateOPF(e.opf, in)
 	if err != nil {
 		return nil, fmt.Errorf("mutate opf: %w", err)
 	}
@@ -249,14 +239,12 @@ func (EPUBEmbedder) Embed(ctx context.Context, src storage.Source, in EmbedInput
 	var coverHref string
 	if in.CoverBytes != nil {
 		var pkg opfPackage
-		if err := xml.Unmarshal(opfBytes, &pkg); err == nil {
+		if err := xml.Unmarshal(e.opf, &pkg); err == nil {
 			if href := findCover(pkg); href != "" {
-				// findCover returns href relative to the OPF; resolve
-				// against the OPF's directory.
-				coverHref = path.Join(path.Dir(opfPath), href)
+				coverHref = e.resolve(href)
 			}
 		}
 	}
 
-	return rezipEPUB(zr, opfPath, newOPF, coverHref, in.CoverBytes, in.CoverMime)
+	return rezipEPUB(e.zr, e.opfPath, newOPF, coverHref, in.CoverBytes, in.CoverMime)
 }

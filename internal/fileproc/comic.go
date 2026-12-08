@@ -388,7 +388,8 @@ func stripLeadingZeros(s string) string {
 // past max rather than buffering it. Reads one byte past the cap so a
 // file landing exactly on it is not mistaken for one over it — the shape
 // FB2's whole-file read uses, applied per entry here because a comic's
-// bytes arrive one page at a time.
+// bytes arrive one page at a time. EPUB entries go through it too
+// (openedEPUB.read): the same zip entry, the same bomb.
 //
 // This is the bound that stands between a decompression bomb and this
 // process: the declared size in an archive header is a number the archive
@@ -405,7 +406,7 @@ func readCappedEntry(r io.Reader, name string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(b)) > max {
-		slog.Warn("comic entry over the read cap, dropped", "entry", name, "capBytes", max)
+		slog.Warn("archive entry over the read cap, dropped", "entry", name, "capBytes", max)
 		return nil, fmt.Errorf("entry %q expands past the %d byte cap", name, max)
 	}
 	return b, nil

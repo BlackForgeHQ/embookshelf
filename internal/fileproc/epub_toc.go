@@ -3,7 +3,6 @@
 package fileproc
 
 import (
-	"archive/zip"
 	"encoding/xml"
 	"path"
 	"strings"
@@ -27,18 +26,18 @@ const ncxMediaType = "application/x-dtbncx+xml"
 // granular and resolving anchors inside XHTML is a different feature.
 // First entry wins, so a chapter split across several TOC rows takes the
 // first title rather than the last.
-func tocTitles(zr *zip.Reader, base string, items []opfItem) map[string]string {
+func tocTitles(e *openedEPUB, items []opfItem) map[string]string {
 	out := map[string]string{}
 	for _, it := range items {
 		var (
-			tocPath = path.Join(base, it.Href)
+			tocPath = e.resolve(it.Href)
 			entries []tocEntry
 		)
 		switch {
 		case hasProperty(it.Properties, "nav"):
-			entries = parseNavDocument(zr, tocPath)
+			entries = parseNavDocument(e, tocPath)
 		case it.MediaType == ncxMediaType:
-			entries = parseNCX(zr, tocPath)
+			entries = parseNCX(e, tocPath)
 		default:
 			continue
 		}
@@ -93,8 +92,8 @@ func stripFragment(href string) string {
 // almost nothing but its lists. Landmarks and page-lists may contribute
 // extra entries, but they point at front matter that narration skips
 // anyway, and first-entry-wins keeps the real TOC's titles.
-func parseNavDocument(zr *zip.Reader, navPath string) []tocEntry {
-	payload, err := readZipFile(zr, navPath)
+func parseNavDocument(e *openedEPUB, navPath string) []tocEntry {
+	payload, err := e.read(navPath)
 	if err != nil {
 		return nil
 	}
@@ -163,8 +162,8 @@ type ncxNavPoint struct {
 	Children []ncxNavPoint `xml:"navPoint"`
 }
 
-func parseNCX(zr *zip.Reader, ncxPath string) []tocEntry {
-	payload, err := readZipFile(zr, ncxPath)
+func parseNCX(e *openedEPUB, ncxPath string) []tocEntry {
+	payload, err := e.read(ncxPath)
 	if err != nil {
 		return nil
 	}
