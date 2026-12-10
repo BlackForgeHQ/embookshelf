@@ -78,7 +78,7 @@ func newBookDropPipeline(t *testing.T) bookDropPipeline {
 	fileRepo := repo.NewFileRepo(d)
 	staging := t.TempDir()
 	svc := service.NewBookDropService(repo.NewBookDropRepo(d), libRepo, repo.NewBookRepo(d),
-		nil, nil, fileRepo, &jobs.Deferred{}).
+		nil, nil, &jobs.Deferred{}).
 		WithLibraryStore(service.NewLibraryStore(service.LibraryStoreDeps{
 			Libs:      libRepo,
 			Resolver:  resolver,

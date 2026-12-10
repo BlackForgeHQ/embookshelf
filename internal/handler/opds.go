@@ -108,21 +108,17 @@ func (h *Handler) OPDSSearchDescription(c *gin.Context) {
 	writeOPDS(c, doc, err)
 }
 
-// OPDSDownload streams the on-disk book file. Delegates to the same path
-// sandbox as the web reader (BOOKDROP_PATH + registered library paths).
+// OPDSDownload streams the book's file through the same delivery as the
+// web reader (serveBookFile).
 func (h *Handler) OPDSDownload(c *gin.Context, s bookScope) {
 	id, book := s.Book.ID, s.Book
-	if book.Path == "" {
-		c.String(http.StatusNotFound, "no file on disk for this book")
-		return
-	}
 	mime := mimeForFormat(book.Format)
 	if mime == "" {
 		mime = "application/octet-stream"
 	}
 	if err := h.serveBookFile(c, book, mime); err != nil {
 		slog.Warn("opds serve", "id", id, "err", err)
-		c.String(http.StatusForbidden, err.Error())
+		c.String(bookFileStatus(err), err.Error())
 		return
 	}
 }

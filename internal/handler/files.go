@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -31,8 +32,7 @@ func mimeForFormat(format string) string {
 // serveBookFile chooses between a presigned redirect, a stream through
 // the app and a local serve, by asking the book's library
 // (LibraryHandle.BookSource). A library that cannot be resolved is an
-// error: falling back to books.path would read this machine's disk for a
-// library whose bytes may not be on it.
+// error, and so is a book with no files row: it is not placed.
 func (h *Handler) serveBookFile(c *gin.Context, book model.Book, mime string) error {
 	if h.libStore == nil {
 		return errors.New("file serve: no library store")
@@ -46,6 +46,16 @@ func (h *Handler) serveBookFile(c *gin.Context, book model.Book, mime string) er
 		return err
 	}
 	return h.serveBookSource(c, src, mime)
+}
+
+// bookFileStatus is the HTTP status for a serveBookFile error: a book
+// that is not placed, or whose file is gone, is 404; anything else — the
+// Book file sandbox refusing a path among it — 403.
+func bookFileStatus(err error) int {
+	if errors.Is(err, os.ErrNotExist) {
+		return http.StatusNotFound
+	}
+	return http.StatusForbidden
 }
 
 // serveBookSource carries out a delivery decision. The switch is here

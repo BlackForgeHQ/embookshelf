@@ -4,6 +4,7 @@ package repo_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -194,6 +195,56 @@ func TestBookRepo_CreateReadRoundTripPreservesEveryField(t *testing.T) {
 	// *_locked column, so a new book starts fully unlocked regardless of
 	// what the caller passed. Pinned so the omission stays a choice.
 	assertLocks(t, got.Locks, model.BookLocks{})
+}
+
+// CreatePlaced writes the book and the files row that places its bytes
+// as one statement: the row comes back placed, and when the files row
+// cannot be written there is no book either (#402).
+func TestBookRepo_CreatePlacedCommitsTheBookWithItsFilesRowOrNeither(t *testing.T) {
+	d := repotest.New(t)
+	lr := repo.NewLibraryRepo(d)
+	br := repo.NewBookRepo(d)
+	fr := repo.NewFileRepo(d)
+	ctx := context.Background()
+
+	lib, err := lr.CreateLibrary(ctx, "Placed", "placed", "/tmp/placed", nil)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	mtime := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	place := model.File{Location: "A/B/book.epub", Size: 42, Mtime: mtime, ContentHash: []byte{0xab}}
+
+	want := distinctBook(lib.ID, "placed")
+	created, err := br.CreatePlaced(ctx, want, place)
+	if err != nil {
+		t.Fatalf("CreatePlaced: %v", err)
+	}
+	assertDistinctFields(t, created, want)
+	files, err := fr.ListByBook(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("ListByBook: %v", err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("files rows = %d, want 1", len(files))
+	}
+	if f := files[0]; f.LibraryID != lib.ID || f.Location != place.Location || f.Size != 42 ||
+		!f.Mtime.Equal(mtime) || string(f.ContentHash) != "\xab" || f.Format != want.Format {
+		t.Errorf("files row = %+v, want the book's library and format at %q", f, place.Location)
+	}
+
+	// The same location again: the files row cannot be written, so the
+	// second book must not exist.
+	_, err = br.CreatePlaced(ctx, distinctBook(lib.ID, "second"), place)
+	if !errors.Is(err, repo.ErrFileLocationTaken) {
+		t.Fatalf("second CreatePlaced: err = %v, want ErrFileLocationTaken", err)
+	}
+	var n int
+	if err := d.SQL.QueryRowContext(ctx, `SELECT count(*) FROM books WHERE library_id = $1`, lib.ID).Scan(&n); err != nil {
+		t.Fatalf("count books: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("books in the library = %d, want 1 — a book was committed without its files row", n)
+	}
 }
 
 // UpdateMetadata writes 39 columns positionally. A second, wholly

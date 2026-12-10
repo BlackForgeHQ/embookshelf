@@ -4,7 +4,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/blackforge/embookshelf/internal/model"
@@ -18,8 +17,7 @@ import (
 //
 // The one policy: a nil lister is an install whose files table is not
 // wired (LibraryStoreDeps.Files nil), and it answers "this book has no
-// rows" everywhere — the degrade every caller already carries for a
-// legacy book that genuinely has none (books.path only). A lookup that
+// rows" everywhere, which is a book that is not placed. A lookup that
 // *failed* is never folded into that answer where the caller can act on
 // the difference: primary keeps its error, locations keeps its error;
 // only byID and primaryHash fold, because their callers treat the
@@ -66,22 +64,10 @@ func (bf bookFiles) byID(ctx context.Context, bookID, fileID string) (model.File
 	return model.File{}, false
 }
 
-// primaryRow is primary for the callers that want the pre-backfill
-// state as an error rather than a bool — the byte-open and delivery
-// paths, whose next move is a books.path fallback either way. A nil
-// lister errors like a book with no rows: both mean "nothing to open
-// through the files table".
-func (bf bookFiles) primaryRow(ctx context.Context, book model.Book) (model.File, error) {
-	if bf.lister == nil {
-		return model.File{}, errors.New("files table not wired")
-	}
-	return primaryFile(ctx, bf.lister, book)
-}
-
 // primary returns the book's own files row — the one whose format
-// matches books.format. found separates "no rows at all" (a legacy row
-// carrying only books.path, which callers degrade for) from an error,
-// which is a lookup that broke and must not be read as an absent file.
+// matches books.format. found separates "no rows at all" (a book that is
+// not placed) from an error, which is a lookup that broke and must not
+// be read as an absent file.
 func (bf bookFiles) primary(ctx context.Context, book model.Book) (model.File, bool, error) {
 	if bf.lister == nil {
 		return model.File{}, false, nil

@@ -181,22 +181,20 @@ type LibraryLister interface {
 }
 
 // BookFileRoots is the allow-list half of the Book file sandbox: the
-// directories a book file may be read from or deleted under. Two sources,
+// directories a book file may be served from. Two sources,
 // and only two — the BookDrop staging area, and every library that lives
 // on a filesystem. A library with no local root (s3-backed) contributes
 // nothing, which is how an object-store install ends up with a sandbox
 // that admits only BookDrop.
 //
-// The counterpart to SandboxPath, and here for the same reason: serving
-// and deleting have to be gated by the same allow-list or a change to one
-// silently loosens the other. It was written twice — once here in the
-// service tier, once character-for-character in the HTTP layer — and a
-// third time in the comic reader before CBZ moved onto the storage seam.
-// One implementation is the property the sandbox is named for.
+// The counterpart to SandboxPath. It was written twice — once here in
+// the service tier, once character-for-character in the HTTP layer — and
+// a third time in the comic reader before CBZ moved onto the storage
+// seam. One implementation is the property the sandbox is named for.
 //
 // Degrades rather than fails: a listing error yields the roots we do
-// have. The sandbox fails closed, so the worst case is a refused read or
-// a skipped unlink, never a widened gate. A nil lister is the same case —
+// have. The sandbox fails closed, so the worst case is a refused serve,
+// never a widened gate. A nil lister is the same case —
 // an install with no library catalog wired keeps BookDrop and nothing
 // else.
 func BookFileRoots(ctx context.Context, bookDropPath string, libs LibraryLister) []string {
@@ -291,69 +289,47 @@ type LocatedBook struct {
 // Open opens the located bytes. The returned Source must be closed.
 func (b LocatedBook) Open() (storage.Source, error) { return b.open() }
 
-// LocateBook finds a book's bytes. Four outcomes and no others:
+// LocateBook finds a book's bytes. Three outcomes and no others:
 //
 //   - a files row: the bytes are in Storage, under that row's key;
-//   - no files row but a legacy books.path: the bytes are on disk, but
-//     only inside the Book file sandbox — ErrPathOutsideRoots otherwise;
-//   - neither: not placed, an os.ErrNotExist;
-//   - a files lookup that failed: that error. It never degrades into the
-//     legacy path, which would read this machine's disk for a library
-//     whose bytes may not be on it.
-//
-// The sandbox lives here rather than with each caller because the
-// callers are many and in-process. It used to sit only in the HTTP
-// layer, and this method opened a legacy path for every other reader —
-// text, guides, Kindle, device push, the converter — without it.
+//   - no files row: not placed, an os.ErrNotExist. books.path is never
+//     read for bytes — every book is created with its files row
+//     (BookDropService.Approve), and the storage-v2 backfill gave one to
+//     every book that predates it (#402);
+//   - a files lookup that failed: that error, never read as not placed.
 func (h *LibraryHandle) LocateBook(ctx context.Context, book model.Book) (LocatedBook, error) {
-	f, found, err := h.bookFiles().primary(ctx, book)
-	if err != nil {
-		return LocatedBook{}, fmt.Errorf("list book files: %w", err)
-	}
-	if found {
-		if h.Storage == nil {
-			return LocatedBook{}, errNoStorage
-		}
-		key := h.StorageKey(f.Location)
-		return LocatedBook{
-			Identity: fileIdentity(f),
-			open: func() (storage.Source, error) {
-				src, oerr := h.Storage.Open(ctx, key)
-				if oerr != nil {
-					return nil, fmt.Errorf("open %s: %w", key, oerr)
-				}
-				return src, nil
-			},
-		}, nil
-	}
-	if book.Path == "" {
-		return LocatedBook{}, fmt.Errorf("book has no stored file: %w", os.ErrNotExist)
-	}
-	abs, err := h.sandbox(ctx, book.Path)
+	f, err := h.placedFile(ctx, book)
 	if err != nil {
 		return LocatedBook{}, err
 	}
-	// A row with no files row has no content hash either, so the
-	// identity is what the filesystem can say about the bytes right now.
-	info, err := os.Stat(abs)
-	if err != nil {
-		return LocatedBook{}, err
+	if h.Storage == nil {
+		return LocatedBook{}, errNoStorage
 	}
+	key := h.StorageKey(f.Location)
 	return LocatedBook{
-		Identity: fmt.Sprintf("path:%s:%d:%d", abs, info.Size(), info.ModTime().UnixNano()),
+		Identity: fileIdentity(f),
 		open: func() (storage.Source, error) {
-			file, oerr := os.Open(abs)
+			src, oerr := h.Storage.Open(ctx, key)
 			if oerr != nil {
-				return nil, fmt.Errorf("open book file: %w", oerr)
+				return nil, fmt.Errorf("open %s: %w", key, oerr)
 			}
-			st, serr := file.Stat()
-			if serr != nil {
-				_ = file.Close()
-				return nil, serr
-			}
-			return readerAtSource{ReaderAt: file, size: st.Size(), closer: file}, nil
+			return src, nil
 		},
 	}, nil
+}
+
+// placedFile is the book's own files row, the one record of where its
+// bytes are: no row is not placed (os.ErrNotExist), and a lookup that
+// failed stays an error of its own.
+func (h *LibraryHandle) placedFile(ctx context.Context, book model.Book) (model.File, error) {
+	f, found, err := h.bookFiles().primary(ctx, book)
+	if err != nil {
+		return model.File{}, fmt.Errorf("list book files: %w", err)
+	}
+	if !found {
+		return model.File{}, fmt.Errorf("book %s has no files row: %w", book.ID, os.ErrNotExist)
+	}
+	return f, nil
 }
 
 // fileIdentity is the Bytes identity of a files row.
@@ -376,9 +352,9 @@ func fileIdentity(f model.File) string {
 }
 
 // sandbox is the Book file sandbox, applied by the handle to every
-// filesystem path it hands out or opens. The roots are computed per
-// call and only here, so a book reached through its files row — the
-// common case — never lists the libraries.
+// filesystem path it hands out (a "local" delivery answer). The roots
+// are computed per call and only here, so a read through Storage never
+// lists the libraries.
 func (h *LibraryHandle) sandbox(ctx context.Context, path string) (string, error) {
 	var roots []string
 	if h.sandboxRoots != nil {
@@ -460,8 +436,8 @@ func (h *LibraryHandle) BookFile(ctx context.Context, bookID, fileID string) (mo
 // PrimaryFile returns the book's own files row — the one whose format
 // matches books.format, the same choice the primary-hash lookup makes.
 //
-// found separates "this book has no files rows at all" — a legacy row
-// carrying only books.path, which callers degrade for — from an error,
+// found separates "this book has no files rows at all" — a book that is
+// not placed — from an error,
 // which is a lookup that broke and must not be read as an absent file.
 // The hash lookup folds both into nil because a hash is advisory
 // there; a caller deciding where to read bytes from cannot.
@@ -599,16 +575,6 @@ func (h *LibraryHandle) DeleteNarrationAndBytes(
 	}
 	return h.DeleteBookBytes(ctx, bookID, []string{f.Location}), nil
 }
-
-// readerAtSource adapts a ReaderAt plus a size into a storage.Source.
-type readerAtSource struct {
-	io.ReaderAt
-	size   int64
-	closer io.Closer
-}
-
-func (s readerAtSource) Size() int64  { return s.size }
-func (s readerAtSource) Close() error { return s.closer.Close() }
 
 // Relativize is gone with its only caller. The scan worker walked from
 // the library root and un-absolutized each entry against it; Walk below
@@ -823,42 +789,14 @@ func (h *LibraryHandle) PlaceAt(ctx context.Context, location, srcPath, format s
 }
 
 // BookSource returns the delivery decision for serving a book through
-// this library. Picks one of three modes based on storage capabilities
-// and config:
-//
-//   - "presign" — 302 redirect to a pre-signed URL. Opt-in via
-//     EMBOOKSHELF_PRESIGN_FALLBACK="presign" (the env var name
-//     predates the inversion; treat it as the delivery mode). Requires
-//     the bucket to be configured with CORS rules that allow the SPA
-//     origin, otherwise browser XHR (epub.js, pdf.js) will fail on
-//     the cross-origin redirect.
-//   - "stream" — open the bytes via Storage.Get/Open and pipe them
-//     through the app server. Default for any backend that has Storage
-//     wired (LocalFS or S3). Avoids the CORS/redirect pitfalls of
-//     presign at the cost of routing bytes through the app.
-//   - "local" — legacy fallback for installs where Storage / files
-//     wiring is missing, or a book with only books.path; the handler
-//     streams the path off disk. Every "local" answer carries a path
-//     that has already passed the Book file sandbox, so the handler
-//     streams it as given.
+// this library: FileSource for the book's own files row (placedFile).
+// The three delivery modes and when each applies are FileSource's.
 func (h *LibraryHandle) BookSource(ctx context.Context, book model.Book) (BookSource, error) {
-	if book.Path == "" && (h.Storage == nil || h.files == nil) {
-		return BookSource{}, errors.New("book has no path and storage/files are unavailable")
+	f, err := h.placedFile(ctx, book)
+	if err != nil {
+		return BookSource{}, err
 	}
-
-	if h.Storage == nil || h.files == nil {
-		return h.sandboxedLocal(ctx, BookSource{Kind: BookDeliveryLocal, Path: book.Path})
-	}
-
-	f, ferr := h.bookFiles().primaryRow(ctx, book)
-	if ferr == nil {
-		return h.FileSource(ctx, f.Location)
-	}
-
-	if book.Path != "" {
-		return h.sandboxedLocal(ctx, BookSource{Kind: BookDeliveryLocal, Path: book.Path})
-	}
-	return BookSource{}, fmt.Errorf("book source: %w", ferr)
+	return h.FileSource(ctx, f.Location)
 }
 
 // FileSource is the delivery decision for one stored location, which

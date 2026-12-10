@@ -234,13 +234,9 @@ func (r *BookRepo) BooksByLibrarySlug(ctx context.Context, userID, slug string) 
 	return books, err
 }
 
-// bookCreateQuery inserts a row and reads it back through the same
-// projection every other book query uses, so Create cannot return a
-// differently-ordered row than GetByID. The two per-user entries are
-// overridden rather than joined: a book that did not exist a moment ago
-// has no user_book_progress row for anybody.
-var bookCreateQuery = `
-	WITH inserted AS (
+// bookInsert is the books INSERT both create queries share; $1..$29 are
+// bookCreateArgs.
+const bookInsert = `
 		INSERT INTO books (id, library_id, title, subtitle, author, format, year,
 		                   publish_date, language,
 		                   rating, cover_palette,
@@ -251,8 +247,14 @@ var bookCreateQuery = `
 		                   path, has_cover, cover_mime, folder_path)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
 		        $19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
-		RETURNING *
-	)
+		RETURNING *`
+
+// bookCreatedRow reads the inserted row back through the same projection
+// every other book query uses, so a create cannot return a differently-
+// ordered row than GetByID. The two per-user entries are overridden
+// rather than joined: a book that did not exist a moment ago has no
+// user_book_progress row for anybody.
+var bookCreatedRow = `
 	SELECT ` + bookProjection.
 	with("progress", `0 AS progress`).
 	with("resume_cfi", `'' AS resume_cfi`).
@@ -261,9 +263,51 @@ var bookCreateQuery = `
 	FROM inserted b
 `
 
-// Create inserts a new book row. Progress is not a column anymore — callers
-// that want to record progress for the creator should call ProgressRepo.Set.
+// bookCreateQuery inserts a books row alone.
+var bookCreateQuery = `WITH inserted AS (` + bookInsert + `)` + bookCreatedRow
+
+// bookCreatePlacedQuery inserts a books row and its files row in one
+// statement, so neither commits without the other ($30..$34 follow
+// bookCreateArgs). The files row takes the book's library and format.
+var bookCreatePlacedQuery = `WITH inserted AS (` + bookInsert + `),
+	placed AS (
+		INSERT INTO files (id, library_id, book_id, location, size, mtime, content_hash, format, last_scanned)
+		SELECT $30, library_id, id, $31, $32, $33, $34, format, now() FROM inserted
+	)` + bookCreatedRow
+
+// Create inserts a books row with no files row. The book is not placed
+// until something records where its bytes are, so production creates go
+// through CreatePlaced; this is for callers that place it themselves.
 func (r *BookRepo) Create(ctx context.Context, b model.Book) (model.Book, error) {
+	row := r.db.SQL.QueryRowContext(ctx, bookCreateQuery, bookCreateArgs(b)...)
+	return scanBook(row)
+}
+
+// CreatePlaced inserts a books row together with the files row that
+// places its bytes, in one statement: a book whose files row could not
+// be written does not exist. f's id, library, book and format are taken
+// from the book. A location another file already holds in the library is
+// ErrFileLocationTaken, and no book is created.
+func (r *BookRepo) CreatePlaced(ctx context.Context, b model.Book, f model.File) (model.Book, error) {
+	var contentHash any
+	if len(f.ContentHash) > 0 {
+		contentHash = f.ContentHash
+	}
+	args := append(bookCreateArgs(b), db.NewID(), f.Location, f.Size, f.Mtime, contentHash)
+	created, err := scanBook(r.db.SQL.QueryRowContext(ctx, bookCreatePlacedQuery, args...))
+	if err != nil {
+		if ok, _ := dberr.IsUniqueViolation(err); ok {
+			return model.Book{}, ErrFileLocationTaken
+		}
+		return model.Book{}, err
+	}
+	return created, nil
+}
+
+// bookCreateArgs is $1..$29 of bookInsert, with the defaults a new row
+// gets. Progress is not a column anymore — callers that want to record
+// progress for the creator should call ProgressRepo.Set.
+func bookCreateArgs(b model.Book) []any {
 	if b.Tags == nil {
 		b.Tags = []string{}
 	}
@@ -280,15 +324,13 @@ func (r *BookRepo) Create(ctx context.Context, b model.Book) (model.Book, error)
 		b.Moods = []string{}
 	}
 
-	id := db.NewID()
-
 	var folderPathArg any
 	if b.FolderPath != nil {
 		folderPathArg = *b.FolderPath
 	}
 
-	args := []any{
-		id, b.LibraryID, b.Title, b.Subtitle, b.Author, b.Format, b.Year,
+	return []any{
+		db.NewID(), b.LibraryID, b.Title, b.Subtitle, b.Author, b.Format, b.Year,
 		b.PublishDate, b.Language,
 		b.Rating, b.CoverPalette,
 		b.Description, b.ISBN, b.ISBN10, b.Publisher,
@@ -297,9 +339,6 @@ func (r *BookRepo) Create(ctx context.Context, b model.Book) (model.Book, error)
 		b.AgeRating, b.ContentRating, b.Pages, b.PublicReviews,
 		b.Path, b.HasCover, b.CoverMime, folderPathArg,
 	}
-
-	row := r.db.SQL.QueryRowContext(ctx, bookCreateQuery, args...)
-	return scanBook(row)
 }
 
 func (r *BookRepo) GetByID(ctx context.Context, userID, id string) (model.Book, error) {

@@ -332,15 +332,14 @@ func buildServices(ctx context.Context, w wiring, r repos) (services, error) {
 		Renamer:  folderRenamer,
 	})
 	libSvc := service.NewLibraryService(r.lib, r.book, service.LibraryServiceDeps{
-		Backends:     r.backend,
-		SharedS3:     w.cfg.SharedS3,
-		Resolver:     w.resolver,
-		DataPath:     w.cfg.DataPath,
-		LibStore:     libStore,
-		Covers:       w.covers,
-		BookDropPath: w.cfg.BookDropPath,
+		Backends: r.backend,
+		SharedS3: w.cfg.SharedS3,
+		Resolver: w.resolver,
+		DataPath: w.cfg.DataPath,
+		LibStore: libStore,
+		Covers:   w.covers,
 	}, metadataWriter)
-	bdropSvc := service.NewBookDropService(r.bdrop, r.lib, r.book, w.covers, w.hub, r.file, w.enq).
+	bdropSvc := service.NewBookDropService(r.bdrop, r.lib, r.book, w.covers, w.hub, w.enq).
 		WithLibraryStore(libStore).
 		WithBookDropPath(w.cfg.BookDropPath).
 		WithAutoEnrichPolicy(r.appSettings)

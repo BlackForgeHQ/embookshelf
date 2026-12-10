@@ -153,7 +153,7 @@ func newDetailFixture(t *testing.T) detailFixture {
 		books:  bookRepo,
 		shelf:  service.NewShelfService(shelfRepo, nil),
 		enrich: service.NewEnrichmentService(nil, nil, nil, nil, writer),
-		bookdrop: service.NewBookDropService(bdropRepo, libRepo, bookRepo, nil, nil, nil, &jobs.Deferred{}).
+		bookdrop: service.NewBookDropService(bdropRepo, libRepo, bookRepo, nil, nil, &jobs.Deferred{}).
 			WithLibraryStore(fixedLibStore{handle}),
 	}
 	return detailFixture{h: h, userID: user.ID, bookID: book.ID, itemID: item.ID}
