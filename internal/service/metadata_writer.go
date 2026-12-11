@@ -70,7 +70,6 @@ type EmbedderDispatcher func(format string) (fileproc.Embedder, error)
 // Defined here so tests can fake it. The rename-side file writes
 // (UpdateLocation) belong to the FolderRenamer's RenameFileStore.
 type FileMetadataRepo interface {
-	ListByBook(ctx context.Context, bookID string) ([]model.File, error)
 	SetContentHash(ctx context.Context, fileID string, hash []byte, size int64, mtime time.Time) error
 }
 
@@ -492,13 +491,16 @@ func (w *MetadataWriter) embedAndStamp(ctx context.Context, b model.Book, handle
 		// broke", which the previous bare false could not express.
 		return err
 	}
-	// Through storageKey, for the same reason OpenBook goes through it: a
-	// local install's LocalFS is rooted at "/", and books.path is
-	// library-relative for everything placed since storage-v2. Handing it
-	// over raw asked the filesystem for /Author/Title/book.epub, failed,
-	// and logged a warning — so the in-file embed ADR-0001 promises has
-	// been quietly off for every locally-approved book (#168).
-	key := handle.StorageKey(b.Path)
+	// The bytes are the files row's, the same ones OpenBook reads — never
+	// books.path (#402). Through StorageKey, because a local install's
+	// LocalFS is rooted at "/" and the location is library-relative (#168).
+	// The row written is the row stamped: its hash is of these bytes.
+	f, err := handle.placedFile(ctx, b)
+	if err != nil {
+		slog.Warn("metadata writer: locate file", "book_id", b.ID, "err", err)
+		return err
+	}
+	key := handle.StorageKey(f.Location)
 	src, err := handle.Storage.Open(ctx, key)
 	if err != nil {
 		slog.Warn("metadata writer: open source", "book_id", b.ID, "key", key, "err", err)
@@ -518,49 +520,12 @@ func (w *MetadataWriter) embedAndStamp(ctx context.Context, b model.Book, handle
 		return err
 	}
 	if w.deps.Files != nil {
-		w.stampFileHash(ctx, b, out)
+		sum := sha256.Sum256(out)
+		if err := w.deps.Files.SetContentHash(ctx, f.ID, sum[:], int64(len(out)), time.Now().UTC()); err != nil {
+			slog.Warn("metadata writer: set content hash", "file_id", f.ID, "err", err)
+		}
 	}
 	return nil
-}
-
-// stampFileHash computes sha256 of the freshly-written file bytes
-// and updates files.content_hash for the book's file row. Picker
-// rules (1:1 in practice today; schema permits N>1):
-//   - 0 rows:   no-op (backfill catches up).
-//   - 1 row:    stamp it regardless of format.
-//   - N>1 rows: stamp the row whose format matches the just-written
-//     book.Format. If no match exists we refuse to guess and log a
-//     loud warn — silent stamp of the wrong row would corrupt the
-//     scan hash-stamp guard for that file.
-func (w *MetadataWriter) stampFileHash(ctx context.Context, b model.Book, out []byte) {
-	files, err := w.deps.Files.ListByBook(ctx, b.ID)
-	if err != nil {
-		slog.Warn("metadata writer: list files", "book_id", b.ID, "err", err)
-		return
-	}
-	if len(files) == 0 {
-		return
-	}
-	var target model.File
-	if len(files) == 1 {
-		target = files[0]
-	} else {
-		for _, f := range files {
-			if f.Format == b.Format {
-				target = f
-				break
-			}
-		}
-		if target.ID == "" {
-			slog.Warn("metadata writer: stamp skipped (multi-row, no format match)",
-				"book_id", b.ID, "format", b.Format, "rows", len(files))
-			return
-		}
-	}
-	sum := sha256.Sum256(out)
-	if err := w.deps.Files.SetContentHash(ctx, target.ID, sum[:], int64(len(out)), time.Now().UTC()); err != nil {
-		slog.Warn("metadata writer: set content hash", "file_id", target.ID, "err", err)
-	}
 }
 
 // writeSidecar persists the JSON sidecar. mode is decided by the

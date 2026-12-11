@@ -234,8 +234,7 @@ func (s *ReadingGuideService) buildPrompt(book model.Book, text string, kind mod
 // LibraryBookOpener is the production bookSourceOpener: it resolves a
 // book's library, then opens its bytes through the handle (CONTEXT.md:
 // OpenBook). Going through LibraryStore rather than os.Open(book.Path) is
-// what keeps the guide generator working on S3-backed libraries, and what
-// puts a legacy path through the Book file sandbox. Book text, reading
+// what keeps the guide generator working on S3-backed libraries. Book text, reading
 // guides, the audiobook service and the converter workers are all built
 // with it, so none of them holds a LibraryStore.
 type LibraryBookOpener struct {

@@ -77,8 +77,7 @@ type Handler struct {
 	// libStore powers the file-serve path's BookSource decision
 	// (presign vs. local), the comic reader and any other library-aware
 	// lookup. Production always wires it; nil (a test that never reaches
-	// for bytes) makes every byte-serving route refuse rather than read
-	// books.path off disk outside the Book file sandbox.
+	// for bytes) makes every byte-serving route refuse.
 	libStore service.LibraryStore
 	// primaryHash is the shared warn-and-degrade lookup behind every
 	// staleness badge (service.NewPrimaryHash). nil exactly when
@@ -297,9 +296,8 @@ func NewEmailDeps(
 // this doc used to present the nils as product states).
 type Options struct {
 	// LibStore powers the file-serve path's presign-vs-local decision.
-	// The nil fallback (serveBookFile reads book.Path off disk) predates
-	// the storage-v2 backfill giving every install a backend row; no
-	// current build produces it.
+	// nil makes every byte-serving route refuse; no current build
+	// produces it.
 	LibStore service.LibraryStore
 	// OIDC and Identities are wired unconditionally; whether a provider
 	// is *enabled* is runtime state on the settings rows, not a nil here.

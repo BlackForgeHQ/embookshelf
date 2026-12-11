@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/blackforge/embookshelf/internal/coverstore"
 	"github.com/blackforge/embookshelf/internal/fileproc"
@@ -32,10 +31,6 @@ type BookDropService struct {
 	books  *repo.BookRepo
 	covers *coverstore.Store
 	hub    *sse.Hub
-	// files is the storage_v2 file repo. When non-nil, Approve writes a
-	// files row alongside the new book. nil disables the write so callers
-	// (e.g. tests) that don't need the row don't have to supply a repo.
-	files *repo.FileRepo
 	// libStore is the deep seam Approve uses for everything library-aware:
 	// fetching the Library row, building the Placer, opening Sources for
 	// audio re-extract. nil disables Approve (it cannot place without it).
@@ -86,7 +81,6 @@ func NewBookDropService(
 	books *repo.BookRepo,
 	covers *coverstore.Store,
 	hub *sse.Hub,
-	files *repo.FileRepo,
 	enq jobs.Enqueuer,
 ) *BookDropService {
 	return &BookDropService{
@@ -95,7 +89,6 @@ func NewBookDropService(
 		books:  books,
 		covers: covers,
 		hub:    hub,
-		files:  files,
 		enq:    enq,
 	}
 }
@@ -284,36 +277,22 @@ func (s *BookDropService) Approve(ctx context.Context, id, libraryID string) (mo
 		fp := res.FolderPath
 		book.FolderPath = &fp
 	}
-	fileLocation := res.Location
-	fileSize := res.Size
-	fileMtime := res.Mtime
-
-	created, err := s.books.Create(ctx, book)
-	if err != nil {
-		return created, err
+	if res.Location == "" {
+		return model.Book{}, errors.New("approve: placer returned no location")
 	}
 
-	// Persist the storage_v2 files row alongside the book. content_hash
-	// was computed at ingest (Task 9); fall back to nil if it's missing,
-	// the boot worker will fill it on next start.
-	if s.files != nil && fileLocation != "" {
-		f := model.File{
-			LibraryID:   libraryID,
-			BookID:      created.ID,
-			Location:    fileLocation,
-			Size:        fileSize,
-			Mtime:       fileMtime,
-			ContentHash: item.ContentHash,
-			Format:      created.Format,
-			LastScanned: time.Now(),
-		}
-		if _, err := s.files.Insert(ctx, f); err != nil {
-			// Duplicate location is benign — a re-import of an existing
-			// path. Other errors are logged but don't fail the approve.
-			if !errors.Is(err, repo.ErrFileLocationTaken) {
-				slog.Warn("approve: insert files row", "book_id", created.ID, "err", err)
-			}
-		}
+	// The book and the files row that places its bytes commit together.
+	// A book without one cannot be opened — nothing reads books.path for
+	// bytes — so a files row that cannot be written fails the approve,
+	// a location another book already holds included.
+	created, err := s.books.CreatePlaced(ctx, book, model.File{
+		Location:    res.Location,
+		Size:        res.Size,
+		Mtime:       res.Mtime,
+		ContentHash: item.ContentHash,
+	})
+	if err != nil {
+		return model.Book{}, fmt.Errorf("approve: create book: %w", err)
 	}
 
 	if item.HasCover {

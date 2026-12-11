@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -114,29 +113,6 @@ func TestOpenBookReadsFromStorageForBackendBackedLibrary(t *testing.T) {
 	}
 }
 
-func TestOpenBookReadsFromDiskWhenNoStorage(t *testing.T) {
-	t.Parallel()
-
-	path := filepath.Join(t.TempDir(), "book.epub")
-	if err := os.WriteFile(path, []byte("local-bytes"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	handle := &LibraryHandle{Library: model.Library{ID: "lib1"}, sandboxRoots: rootsOf(filepath.Dir(path))}
-
-	src, err := handle.OpenBook(context.Background(), model.Book{ID: "b1", Path: path})
-	if err != nil {
-		t.Fatalf("OpenBook: %v", err)
-	}
-	defer func() { _ = src.Close() }()
-
-	if got := readSource(t, src); got != "local-bytes" {
-		t.Errorf("content = %q, want local-bytes", got)
-	}
-	if src.Size() != int64(len("local-bytes")) {
-		t.Errorf("size = %d, want %d", src.Size(), len("local-bytes"))
-	}
-}
-
 // Presign is a routing answer for the browser. A caller that wants the
 // bytes in-process must get bytes, never a URL — even when the library
 // is configured for presigned delivery.
@@ -169,30 +145,26 @@ func TestOpenBookNeverPresigns(t *testing.T) {
 	}
 }
 
-// A book with no files row still opens when it has a legacy on-disk
-// path — the same fallback BookSource makes.
-func TestOpenBookFallsBackToPathWhenNoFilesRow(t *testing.T) {
+// A book with no files row is not placed, whatever books.path says —
+// even a path to a real file inside the sandbox (#402).
+func TestOpenBookWithNoFilesRowIsNotPlaced(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "legacy.epub")
-	if err := os.WriteFile(path, []byte("legacy"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	dir := t.TempDir()
+	path := writeBook(t, dir, "legacy.epub")
 	handle := &LibraryHandle{
 		Library:      model.Library{ID: "lib1"},
 		Storage:      &fakeStorage{objects: map[string][]byte{}},
 		files:        &fakeFiles{byBook: map[string][]model.File{}},
-		sandboxRoots: rootsOf(filepath.Dir(path)),
+		sandboxRoots: rootsOf(dir),
 	}
+	book := model.Book{ID: "b1", Path: path}
 
-	src, err := handle.OpenBook(context.Background(), model.Book{ID: "b1", Path: path})
-	if err != nil {
-		t.Fatalf("OpenBook: %v", err)
+	if _, err := handle.OpenBook(context.Background(), book); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("OpenBook: err = %v, want os.ErrNotExist", err)
 	}
-	defer func() { _ = src.Close() }()
-
-	if got := readSource(t, src); got != "legacy" {
-		t.Errorf("content = %q, want legacy", got)
+	if _, err := handle.BookSource(context.Background(), book); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("BookSource: err = %v, want os.ErrNotExist", err)
 	}
 }
 
@@ -477,45 +449,9 @@ func writeBook(t *testing.T, dir, name string) string {
 	return path
 }
 
-// books.path is a stored string, and the sandbox exists because it is
-// not trusted to stay inside a library. The handle used to open it with
-// a bare os.Open for every in-process reader — text, guides, Kindle,
-// device push, the converter — while only the HTTP layer gated it.
-func TestOpenBookRefusesALegacyPathOutsideTheSandbox(t *testing.T) {
-	t.Parallel()
-
-	outside := writeBook(t, t.TempDir(), "elsewhere.epub")
-	handle := &LibraryHandle{
-		Library:      model.Library{ID: "lib1"},
-		files:        &fakeFiles{byBook: map[string][]model.File{}},
-		sandboxRoots: rootsOf(t.TempDir()),
-	}
-
-	_, err := handle.OpenBook(context.Background(), model.Book{ID: "b1", Path: outside})
-	if !errors.Is(err, ErrPathOutsideRoots) {
-		t.Fatalf("err = %v, want ErrPathOutsideRoots", err)
-	}
-}
-
-// No roots at all admits nothing: a handle built without them fails
-// closed rather than reading wherever books.path points.
-func TestOpenBookWithNoSandboxRootsRefusesALegacyPath(t *testing.T) {
-	t.Parallel()
-
-	path := writeBook(t, t.TempDir(), "legacy.epub")
-	handle := &LibraryHandle{Library: model.Library{ID: "lib1"}}
-
-	_, err := handle.OpenBook(context.Background(), model.Book{ID: "b1", Path: path})
-	if !errors.Is(err, ErrPathOutsideRoots) {
-		t.Fatalf("err = %v, want ErrPathOutsideRoots", err)
-	}
-}
-
-// A files lookup that failed is not a book with no files row. Reading
-// books.path then would read this machine's disk for a library whose
-// bytes may not be on it — so it is an error, even with a path that the
-// sandbox would admit.
-func TestOpenBookFailedFilesLookupNeverFallsBackToThePath(t *testing.T) {
+// A files lookup that failed is not a book with no files row: it is an
+// error of its own, never reported as not placed.
+func TestOpenBookFailedFilesLookupIsNotNotPlaced(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -529,7 +465,7 @@ func TestOpenBookFailedFilesLookupNeverFallsBackToThePath(t *testing.T) {
 
 	_, err := handle.OpenBook(context.Background(), model.Book{ID: "b1", Path: path})
 	if err == nil {
-		t.Fatal("OpenBook read the legacy path after the files lookup failed")
+		t.Fatal("OpenBook succeeded after the files lookup failed")
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		t.Errorf("err = %v — a broken lookup was reported as a book that is not placed", err)
@@ -576,21 +512,6 @@ func TestLocateBookIdentity(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("legacy path: the sandboxed path's own facts", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		path := writeBook(t, dir, "legacy.epub")
-		handle := &LibraryHandle{Library: model.Library{ID: "lib1"}, sandboxRoots: rootsOf(dir)}
-
-		located, err := handle.LocateBook(context.Background(), model.Book{ID: "b1", Path: path})
-		if err != nil {
-			t.Fatalf("LocateBook: %v", err)
-		}
-		if !strings.HasPrefix(located.Identity, "path:"+path+":5:") {
-			t.Errorf("identity = %q, want path:%s:5:<mtime>", located.Identity, path)
-		}
-	})
 }
 
 type countingStorage struct {
@@ -604,25 +525,34 @@ func (c *countingStorage) Open(ctx context.Context, key string) (storage.Source,
 }
 
 // A "local" delivery answer leaves the handle already sandboxed: the
-// handler streams the path as given and holds no copy of the gate.
-func TestBookSourceSandboxesALegacyPath(t *testing.T) {
+// handler streams the path as given and holds no copy of the gate. No
+// roots at all admit nothing.
+func TestFileSourceSandboxesALocalPath(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
 	inside := writeBook(t, dir, "inside.epub")
 	outside := writeBook(t, t.TempDir(), "outside.epub")
-	handle := &LibraryHandle{Library: model.Library{ID: "lib1"}, sandboxRoots: rootsOf(dir)}
+	handle := &LibraryHandle{Library: model.Library{ID: "lib1", Root: &dir}, sandboxRoots: rootsOf(dir)}
 
-	src, err := handle.BookSource(context.Background(), model.Book{ID: "b1", Path: inside})
+	// files.location is library-relative; a ".." in a stored one is
+	// what the sandbox is for.
+	escape, _ := filepath.Rel(dir, outside)
+
+	src, err := handle.FileSource(context.Background(), "inside.epub")
 	if err != nil {
-		t.Fatalf("BookSource inside the sandbox: %v", err)
+		t.Fatalf("FileSource inside the sandbox: %v", err)
 	}
 	if src.Kind != BookDeliveryLocal || src.Path != inside {
 		t.Errorf("source = %+v, want local %q", src, inside)
 	}
+	if _, err := handle.FileSource(context.Background(), escape); !errors.Is(err, ErrPathOutsideRoots) {
+		t.Errorf("FileSource outside the sandbox: err = %v, want ErrPathOutsideRoots", err)
+	}
 
-	if _, err := handle.BookSource(context.Background(), model.Book{ID: "b1", Path: outside}); !errors.Is(err, ErrPathOutsideRoots) {
-		t.Errorf("BookSource outside the sandbox: err = %v, want ErrPathOutsideRoots", err)
+	handle.sandboxRoots = nil
+	if _, err := handle.FileSource(context.Background(), "inside.epub"); !errors.Is(err, ErrPathOutsideRoots) {
+		t.Errorf("FileSource with no roots: err = %v, want ErrPathOutsideRoots", err)
 	}
 }
 
@@ -653,16 +583,16 @@ func TestStoreHandlesSandboxToBookDropAndLibraryRoots(t *testing.T) {
 		t.Fatalf("For: %v", err)
 	}
 
+	// Locations are library-relative; one reaching into BookDrop is
+	// admitted, one reaching anywhere else is not.
 	for _, path := range []string{writeBook(t, libRoot, "a.epub"), writeBook(t, bookDrop, "b.epub")} {
-		src, err := handle.OpenBook(context.Background(), model.Book{ID: "b1", Path: path})
-		if err != nil {
-			t.Errorf("OpenBook(%s): %v", path, err)
-			continue
+		rel, _ := filepath.Rel(libRoot, path)
+		if _, err := handle.FileSource(context.Background(), rel); err != nil {
+			t.Errorf("FileSource(%s): %v", rel, err)
 		}
-		_ = src.Close()
 	}
-	outside := writeBook(t, t.TempDir(), "c.epub")
-	if _, err := handle.OpenBook(context.Background(), model.Book{ID: "b1", Path: outside}); !errors.Is(err, ErrPathOutsideRoots) {
-		t.Errorf("OpenBook outside both roots: err = %v, want ErrPathOutsideRoots", err)
+	outside, _ := filepath.Rel(libRoot, writeBook(t, t.TempDir(), "c.epub"))
+	if _, err := handle.FileSource(context.Background(), outside); !errors.Is(err, ErrPathOutsideRoots) {
+		t.Errorf("FileSource outside both roots: err = %v, want ErrPathOutsideRoots", err)
 	}
 }

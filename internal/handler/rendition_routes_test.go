@@ -500,10 +500,10 @@ func TestBookFileWritesTheOneContentDispositionSentence(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &Handler{libStore: servicetest.NewStore(servicetest.StoreOptions{
-		Libraries:    []model.Library{{ID: "lib1"}},
-		BookDropPath: root,
+		Libraries: []model.Library{{ID: "lib1", Root: &root}},
+		Files:     servicetest.NewFiles().Add("b1", model.File{Location: "book.epub", Format: "EPUB"}),
 	})}
-	book := model.Book{ID: "b1", LibraryID: "lib1", Title: "Sœur", Author: "Élan", Format: "EPUB", Path: path}
+	book := model.Book{ID: "b1", LibraryID: "lib1", Title: "Sœur", Author: "Élan", Format: "EPUB"}
 	scope := bookScope{UserID: "u1", Book: book}
 
 	t.Run("inline until a download is asked for", func(t *testing.T) {

@@ -503,10 +503,6 @@ func (h *Handler) BookFile(c *gin.Context, s bookScope) {
 		return
 	}
 
-	if book.Path == "" {
-		writeError(c, http.StatusNotFound, "no file on disk for this book")
-		return
-	}
 	mime := mimeForFormat(book.Format)
 	if mime == "" {
 		writeError(c, http.StatusUnsupportedMediaType, "reader does not support this format")
@@ -514,7 +510,7 @@ func (h *Handler) BookFile(c *gin.Context, s bookScope) {
 	}
 	attachIfRequested(c, downloadFilename(book))
 	if err := h.serveBookFile(c, book, mime); err != nil {
-		writeError(c, http.StatusForbidden, err.Error())
+		writeError(c, bookFileStatus(err), err.Error())
 		return
 	}
 }

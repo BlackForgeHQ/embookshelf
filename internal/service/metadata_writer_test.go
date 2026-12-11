@@ -119,6 +119,8 @@ func newPipelineWriter(
 		LibStore: &fakeLibStore{handle: &LibraryHandle{
 			Library: model.Library{ID: "lib1"},
 			Storage: fs,
+			// Book b1's file, for the tests that seed it.
+			files: placedAt("b1", "books/x.epub"),
 		}},
 		Sidecar:  side,
 		Dispatch: dispatch,
@@ -323,6 +325,7 @@ func TestMetadataWriter_Write_EPUBLocal_SpilloverMode(t *testing.T) {
 
 	handle := &LibraryHandle{
 		Library: model.Library{ID: "lib1", BackendID: nil},
+		files:   placedAt("b1", bookKey),
 	}
 	handle.Storage = fs
 
@@ -372,6 +375,11 @@ func TestMetadataWriter_Write_EPUBLocal_SpilloverMode(t *testing.T) {
 }
 
 // fakeFileRepo records SetContentHash calls.
+// placedAt is a files table placing book bookID at key.
+func placedAt(bookID, key string) *fakeFiles {
+	return &fakeFiles{byBook: map[string][]model.File{bookID: {{ID: "f-" + bookID, BookID: bookID, Location: key, Format: "EPUB"}}}}
+}
+
 type fakeFileRepo struct {
 	files     []model.File
 	listErr   error
@@ -484,13 +492,9 @@ func TestMetadataWriter_Write_EmbedFailure_FullMirror(t *testing.T) {
 	}
 }
 
-// TestMetadataWriter_HashStamp_MultiRow_NoFormatMatch_Skips pins
-// the deterministic rule: when a book has >1 files rows and none
-// match the just-written format, the stamp is skipped (rather than
-// silently stamping the wrong row). Schema permits N>1; today's
-// code never creates it; this test makes the future-safe behavior
-// explicit.
-func TestMetadataWriter_HashStamp_MultiRow_NoFormatMatch_Skips(t *testing.T) {
+// The embed writes the book's own files row's bytes and stamps that row —
+// never the file books.path names (#402), which here is stale.
+func TestMetadataWriter_EmbedsAndStampsTheFilesRowNotBooksPath(t *testing.T) {
 	books := &fakeBookWriter{}
 	rec := &recordingSidecarWriter{}
 
@@ -499,21 +503,19 @@ func TestMetadataWriter_HashStamp_MultiRow_NoFormatMatch_Skips(t *testing.T) {
 	if err != nil {
 		t.Fatalf("local.New: %v", err)
 	}
-	bookKey := "books/x.epub"
-	if _, err := fs.Put(context.Background(), bookKey, strings.NewReader("placeholder")); err != nil {
-		t.Fatalf("seed: %v", err)
+	ctx := context.Background()
+	for key, body := range map[string]string{"books/x.pdf": "pdf", "books/x.epub": "epub", "stale/x.epub": "stale"} {
+		if _, err := fs.Put(ctx, key, strings.NewReader(body)); err != nil {
+			t.Fatalf("seed %s: %v", key, err)
+		}
 	}
-
-	handle := &LibraryHandle{
-		Library: model.Library{ID: "lib1", BackendID: nil},
-	}
-	handle.Storage = fs
 
 	emb := &fakeEmbedder{out: []byte("rezipped")}
 	files := &fakeFileRepo{files: []model.File{
-		{ID: "f1", BookID: "b1", Format: "PDF"},
-		{ID: "f2", BookID: "b1", Format: "MOBI"},
+		{ID: "f1", BookID: "b1", Location: "books/x.pdf", Format: "PDF"},
+		{ID: "f2", BookID: "b1", Location: "books/x.epub", Format: "EPUB"},
 	}}
+	handle := &LibraryHandle{Library: model.Library{ID: "lib1"}, Storage: fs, files: files}
 
 	mw := NewMetadataWriter(MetadataWriterDeps{
 		Books:    books,
@@ -525,13 +527,24 @@ func TestMetadataWriter_HashStamp_MultiRow_NoFormatMatch_Skips(t *testing.T) {
 
 	book := model.Book{
 		ID: "b1", LibraryID: "lib1",
-		Path: bookKey, Format: "EPUB", Title: "X",
+		Path: "stale/x.epub", Format: "EPUB", Title: "X",
 	}
-	if _, err := mw.Write(context.Background(), book, TriggerManualEdit); err != nil {
+	if _, err := mw.Write(ctx, book, TriggerManualEdit); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-	if len(files.stamped) != 0 {
-		t.Errorf("SetContentHash called %d times; want 0 (multi-row, no format match — must not guess)", len(files.stamped))
+	for key, want := range map[string]string{"books/x.epub": "rezipped", "books/x.pdf": "pdf", "stale/x.epub": "stale"} {
+		rc, err := fs.Get(ctx, key)
+		if err != nil {
+			t.Fatalf("get %s: %v", key, err)
+		}
+		got, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if string(got) != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	if len(files.stamped) != 1 || files.stamped[0].FileID != "f2" {
+		t.Errorf("stamped = %+v, want the EPUB row f2 alone", files.stamped)
 	}
 }
 
@@ -556,6 +569,7 @@ func TestMetadataWriter_Write_ReturnsOutcome_LocalEPUBSuccess(t *testing.T) {
 
 	handle := &LibraryHandle{
 		Library: model.Library{ID: "lib1", BackendID: nil},
+		files:   placedAt("b1", bookKey),
 	}
 	handle.Storage = fs
 
@@ -612,13 +626,9 @@ func TestMetadataWriter_HashStampAfterFileWrite(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	handle := &LibraryHandle{
-		Library: model.Library{ID: "lib1", BackendID: nil},
-	}
-	handle.Storage = fs
-
 	emb := &fakeEmbedder{out: []byte("rezipped-bytes")}
-	files := &fakeFileRepo{files: []model.File{{ID: "f1", BookID: "b1", Format: "EPUB"}}}
+	files := &fakeFileRepo{files: []model.File{{ID: "f1", BookID: "b1", Location: bookKey, Format: "EPUB"}}}
+	handle := &LibraryHandle{Library: model.Library{ID: "lib1"}, Storage: fs, files: files}
 
 	mw := NewMetadataWriter(MetadataWriterDeps{
 		Books:    books,

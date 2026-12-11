@@ -465,28 +465,27 @@ func TestComicResolveFailureDoesNotFallBackToDisk(t *testing.T) {
 	}
 }
 
-// A book carrying a legacy path and no files row must still pass the
-// allow-list. The gate is the handle's now (LibraryHandle.LocateBook,
-// whose own tests hold the rule); this pins what the comic routes make
-// of a refusal — a 403, the same answer file serving gives.
-func TestComicRefusesALegacyPathOutsideTheSandbox(t *testing.T) {
+// books.path is never read for bytes (#402): a book with no files row is
+// not placed, and the comic routes answer it as one, even when the path
+// names a real comic inside the library.
+func TestComicOfABookWithNoFilesRowIsNotFound(t *testing.T) {
 	libRoot := t.TempDir()
 	lib := model.Library{ID: "lib-comics", Name: "Comics", Root: &libRoot}
 
-	// Outside every root, and real, so a missing file cannot be what
-	// makes this pass.
-	outside := filepath.Join(t.TempDir(), "elsewhere.cbz")
-	if err := os.WriteFile(outside, cbzBytes(t, comicPages), 0o600); err != nil {
-		t.Fatalf("write outside file: %v", err)
+	// A real comic inside the library, so only the missing files row
+	// can be what turns it away.
+	path := filepath.Join(libRoot, "unplaced.cbz")
+	if err := os.WriteFile(path, cbzBytes(t, comicPages), 0o600); err != nil {
+		t.Fatalf("write comic: %v", err)
 	}
 
 	book := model.Book{
-		ID:        "book-escapee",
+		ID:        "book-unplaced",
 		LibraryID: lib.ID,
-		Title:     "Escapee",
+		Title:     "Unplaced",
 		Author:    "Nobody",
 		Format:    "CBZ",
-		Path:      outside,
+		Path:      path,
 	}
 
 	h := &Handler{
@@ -499,8 +498,8 @@ func TestComicRefusesALegacyPathOutsideTheSandbox(t *testing.T) {
 	f := comicFixture{h: h, book: book}
 
 	rec := comicRequest(t, f, f.h.ComicPagesIndex, "/api/v1/books/x/comic/pages", "")
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403 for a path outside every library root (body %s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 for a book with no files row (body %s)", rec.Code, rec.Body.String())
 	}
 }
 

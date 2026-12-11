@@ -145,9 +145,9 @@ type comicArchiveRef struct {
 // useless one to a reader that has to seek into an archive.
 //
 // LocateBook gives both halves of the reference from one files lookup,
-// and owns every rule this handler used to restate: the Book file sandbox
-// for a legacy path, "not placed" kept apart from a failed lookup, and
-// the Bytes identity the page cache keys on.
+// and owns every rule this handler used to restate: "not placed" kept
+// apart from a failed lookup, and the Bytes identity the page cache
+// keys on.
 func (h *Handler) comicArchive(c *gin.Context, book model.Book) (comicArchiveRef, error) {
 	ctx := c.Request.Context()
 	if h.libStore == nil {

@@ -454,73 +454,26 @@ func TestDeleteBookRunsNoCleanupWhenTheRowDeleteFails(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Legacy books.path and the Book file sandbox
-// ---------------------------------------------------------------------------
-
-// Installs whose files rows were never backfilled have only books.path.
-// It is the last record of the bytes, so the module unlinks it too.
-func TestDeleteBookUnlinksTheLegacyPathInsideTheSandbox(t *testing.T) {
+// books.path is not a record of the bytes (#402): the files rows are,
+// and DeleteBookAndBytes removes those. A file that only books.path
+// names is left where it is.
+func TestDeleteBookNeverUnlinksBooksPath(t *testing.T) {
 	fx := newDeleteFixture(t, false)
-	path := filepath.Join(fx.root, "legacy.epub")
+	path := filepath.Join(fx.root, "unplaced.epub")
 	if err := os.WriteFile(path, []byte("epub"), 0o600); err != nil {
-		t.Fatalf("write legacy file: %v", err)
+		t.Fatalf("write file: %v", err)
 	}
 	book := fx.book
 	book.Path = path
 
-	deg := degradeOf(t, "DeleteBook", NewLibraryService(fx.libs, fx.books, LibraryServiceDeps{}, nil).
-		DeleteBook(context.Background(), book))
-	if deg != nil {
-		t.Fatalf("clean delete reported %v", deg.Warnings())
+	if err := NewLibraryService(fx.libs, fx.books, LibraryServiceDeps{}, nil).
+		DeleteBook(context.Background(), book); err != nil {
+		t.Fatalf("DeleteBook: %v", err)
 	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("legacy file survived: stat err = %v", err)
-	}
-}
-
-// A books.path pointing outside every registered library root is refused
-// and reported, rather than followed. Fails closed: the row still goes.
-func TestDeleteBookRefusesALegacyPathOutsideTheSandbox(t *testing.T) {
-	fx := newDeleteFixture(t, false)
-	outside := filepath.Join(t.TempDir(), "elsewhere.epub")
-	if err := os.WriteFile(outside, []byte("epub"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	book := fx.book
-	book.Path = outside
-
-	deg := degradeOf(t, "DeleteBook", NewLibraryService(fx.libs, fx.books, LibraryServiceDeps{}, nil).
-		DeleteBook(context.Background(), book))
-	if _, err := os.Stat(outside); err != nil {
-		t.Errorf("a path outside the sandbox was unlinked anyway: %v", err)
-	}
-	if got := deg.Warnings(); len(got) != 1 || !strings.Contains(got[0], "book file on disk") {
-		t.Errorf("warnings = %v, want one naming the on-disk file step", got)
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the file books.path names was unlinked: %v", err)
 	}
 	if fx.probe.rowPresent() {
 		t.Error("the books row survived")
-	}
-}
-
-// The BookDrop staging area is part of the sandbox: a book approved from
-// a watched folder can still carry a path under it.
-func TestDeleteBookUnlinksALegacyPathUnderBookDrop(t *testing.T) {
-	fx := newDeleteFixture(t, false)
-	drop := t.TempDir()
-	path := filepath.Join(drop, "staged.epub")
-	if err := os.WriteFile(path, []byte("epub"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	book := fx.book
-	book.Path = path
-
-	deg := degradeOf(t, "DeleteBook", NewLibraryService(fx.libs, fx.books, LibraryServiceDeps{BookDropPath: drop}, nil).
-		DeleteBook(context.Background(), book))
-	if deg != nil {
-		t.Fatalf("clean delete reported %v", deg.Warnings())
-	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("staged file survived: stat err = %v", err)
 	}
 }

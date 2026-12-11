@@ -64,11 +64,6 @@ type LibraryServiceDeps struct {
 	LibStore LibraryStore
 	// Covers removes a deleted book's cover art. Nil skips the step.
 	Covers CoverDeleter
-	// BookDropPath is the staging area, and with the registered library
-	// paths makes up the Book file sandbox roots that bound the legacy
-	// books.path unlink. Empty just drops one root; the sandbox fails
-	// closed either way.
-	BookDropPath string
 }
 
 // LibraryService is the Library lifecycle module: create a Library and
@@ -283,8 +278,8 @@ func (s *LibraryService) UpdateBookMetadata(ctx context.Context, b model.Book) e
 //
 // The row is authoritative and the only step that fails the call: FKs on
 // shelf_books, annotations, user_book_progress and reading_sessions
-// cascade with it. Everything after it — the bytes, the cover art, the
-// legacy books.path file — is best-effort and comes back as a *Degraded
+// cascade with it. Everything after it — the bytes and the cover art —
+// is best-effort and comes back as a *Degraded
 // instead. Failing the request over a stranded object would tell the
 // user their delete did not happen when it did, and the row is already
 // gone by then; leaving the byte loss unreported is the other half of
@@ -292,8 +287,8 @@ func (s *LibraryService) UpdateBookMetadata(ctx context.Context, b model.Book) e
 // reading a stranded half-gigabyte of narration as a clean delete.
 //
 // Takes the Book rather than an id because the caller has already loaded
-// it to authorize the request, and both the library (hence which
-// Storage) and the legacy path come off the row.
+// it to authorize the request, and the library (hence which Storage)
+// comes off the row.
 func (s *LibraryService) DeleteBook(ctx context.Context, book model.Book) error {
 	deg := newDegraded(degradeRemoved)
 	deleteRow := func(ctx context.Context) error { return s.books.Delete(ctx, book.ID) }
@@ -324,9 +319,6 @@ func (s *LibraryService) DeleteBook(ctx context.Context, book model.Book) error 
 			deg.fail("cover art", err)
 		}
 	}
-	if err := s.deleteLegacyFile(ctx, book); err != nil {
-		deg.fail("book file on disk", err)
-	}
 	return deg.orNil()
 }
 
@@ -346,30 +338,4 @@ func (s *LibraryService) bookHandle(ctx context.Context, book model.Book, deg *D
 		return nil
 	}
 	return handle
-}
-
-// deleteLegacyFile unlinks books.path — the single-path field that
-// predates the files table, and the only record of a book's bytes on an
-// install whose files rows were never backfilled. Books that do have
-// files rows had the same file removed by DeleteBookBytes a moment ago,
-// so this is a no-op for them; os.Remove on an already-gone file is not
-// an error.
-//
-// Gated by the Book file sandbox: a books.path that does not resolve
-// inside BOOKDROP_PATH or a registered library root is refused, so a
-// malformed row cannot aim the unlink at something unrelated. Serving
-// and deleting share the one SandboxPath implementation, so a change to
-// the rule cannot apply to one and miss the other.
-func (s *LibraryService) deleteLegacyFile(ctx context.Context, book model.Book) error {
-	if book.Path == "" {
-		return nil
-	}
-	abs, err := SandboxPath(book.Path, BookFileRoots(ctx, s.deps.BookDropPath, s.repo))
-	if err != nil {
-		return err
-	}
-	if err := os.Remove(abs); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
 }

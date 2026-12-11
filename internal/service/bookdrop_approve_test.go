@@ -121,7 +121,7 @@ func newApproveHarness(t *testing.T, policy *fakeAutoEnrichPolicy) *approveHarne
 	}
 
 	dispatch := &fakeEnrichDispatcher{}
-	svc := NewBookDropService(bdropRepo, libRepo, bookRepo, nil, nil, nil, dispatch).
+	svc := NewBookDropService(bdropRepo, libRepo, bookRepo, nil, nil, dispatch).
 		WithLibraryStore(&fakeLibStore{handle: &LibraryHandle{
 			Library: lib,
 			Placer:  stubPlacer{location: "Frank Herbert/Dune/dune.epub"},
@@ -289,7 +289,7 @@ func TestApprovePlacesInsideAMigratedLocalLibrary(t *testing.T) {
 
 	fileRepo := repo.NewFileRepo(d)
 	svc := NewBookDropService(bdropRepo, libRepo, repo.NewBookRepo(d), nil, nil,
-		fileRepo, &fakeEnrichDispatcher{}).
+		&fakeEnrichDispatcher{}).
 		WithLibraryStore(NewLibraryStore(LibraryStoreDeps{
 			Libs:      libRepo,
 			Resolver:  resolver,
@@ -320,5 +320,69 @@ func TestApprovePlacesInsideAMigratedLocalLibrary(t *testing.T) {
 	}
 	if len(files) != 1 || files[0].Location != wantLocation {
 		t.Errorf("files rows = %+v, want one at %q", files, wantLocation)
+	}
+}
+
+// A book is created with its files row or not at all (#402): nothing
+// reads books.path for bytes, so a book whose files row could not be
+// written could never be opened. A location another file already holds
+// in the library fails the approve, with no book left behind.
+func TestApproveFailsRatherThanCreateABookWithNoFilesRow(t *testing.T) {
+	ctx := t.Context()
+	d := repotest.New(t)
+
+	libRoot := t.TempDir()
+	libRepo := repo.NewLibraryRepo(d)
+	lib, err := libRepo.CreateLibrary(ctx, "Taken", "taken", libRoot, nil)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	fs, err := local.New("/")
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+	resolver := &storage.MapResolver{Default: fs}
+
+	srcPath := filepath.Join(t.TempDir(), "dune.epub")
+	if err := os.WriteFile(srcPath, []byte("epub bytes"), 0o644); err != nil {
+		t.Fatalf("write staged file: %v", err)
+	}
+	bdropRepo := repo.NewBookDropRepo(d)
+	item, err := bdropRepo.Insert(ctx, srcPath, "EPUB", int64(len("epub bytes")))
+	if err != nil {
+		t.Fatalf("Insert bookdrop item: %v", err)
+	}
+	if err := bdropRepo.SetMetadata(ctx, item.ID,
+		"Dune", "Frank Herbert", "", "en", "", false, ""); err != nil {
+		t.Fatalf("SetMetadata: %v", err)
+	}
+
+	// The files table already holds the location Approve will place at.
+	fileRepo := repo.NewFileRepo(d)
+	if _, err := fileRepo.Insert(ctx, model.File{
+		LibraryID: lib.ID, Location: filepath.Join("Frank Herbert", "Dune", "dune.epub"),
+		Format: "EPUB", Mtime: time.Now(), LastScanned: time.Now(),
+	}); err != nil {
+		t.Fatalf("seed files row: %v", err)
+	}
+
+	svc := NewBookDropService(bdropRepo, libRepo, repo.NewBookRepo(d), nil, nil,
+		&fakeEnrichDispatcher{}).
+		WithLibraryStore(NewLibraryStore(LibraryStoreDeps{
+			Libs:      libRepo,
+			Resolver:  resolver,
+			NewPlacer: DefaultPlacerBuilder(resolver),
+			Files:     fileRepo,
+		}))
+
+	if _, err := svc.Approve(ctx, item.ID, lib.ID); !errors.Is(err, repo.ErrFileLocationTaken) {
+		t.Fatalf("Approve: err = %v, want ErrFileLocationTaken", err)
+	}
+	var n int
+	if err := d.SQL.QueryRowContext(ctx, `SELECT count(*) FROM books WHERE library_id = $1`, lib.ID).Scan(&n); err != nil {
+		t.Fatalf("count books: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("books = %d, want 0 — Approve left a book with no files row", n)
 	}
 }
