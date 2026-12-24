@@ -7,7 +7,7 @@ description = "embookshelf converter extension: document bytes in, GitHub-Flavor
 publish = false
 
 [dependencies]
-anydoc = "0.1"
+anydoc = "0.2.5"
 pdf-inspector = "1"
 lopdf = { version = "0.42", default-features = false }
 axum = "0.8"
