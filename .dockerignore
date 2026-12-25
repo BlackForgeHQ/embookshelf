@@ -50,5 +50,8 @@ skills-lock.json
 spec/
 docs/
 
+# Marketing site — deployed separately to Cloudflare
+landing/
+
 # Logs
 *.log

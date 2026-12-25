@@ -20,7 +20,9 @@
     { "type": "style",    "section": "Style",           "hidden": true }
   ],
   "packages": {
-    ".": {},
+    ".": {
+      "exclude-paths": ["landing"]
+    },
     "extensions/converter": {
       "release-type": "rust",
       "package-name": "embookshelf-converter",

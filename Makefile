@@ -23,6 +23,14 @@ ui-dev: ## Next.js dev server on :5173 (proxies /api, /opds, /events → Go)
 ui-build: ## Build the UI static export + sync it into internal/staticfs/dist/
 	cd ui && bun run build
 
+.PHONY: landing-dev
+landing-dev: ## Landing site dev server on :3000
+	cd landing && bun install && bun run dev
+
+.PHONY: landing-build
+landing-build: ## Build the landing site into landing/dist/ (Cloudflare deploys it)
+	cd landing && bun install --frozen-lockfile && bun run build
+
 .PHONY: db-up
 db-up: ## Start Postgres via compose
 	docker compose -f compose.dev.yml up -d postgres

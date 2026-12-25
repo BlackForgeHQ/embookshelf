@@ -81,6 +81,7 @@ internal/                  Go backend — 27 packages tiered into Core / IO / Cr
 internal/migrator/         migrations/postgres/ (+ migrations/sqlite/, kept only for import-sqlite)
 internal/staticfs/dist/    Embedded UI static export (written by the UI build)
 ui/                        Next.js App Router, static export (React 19 + Tailwind v4 + shadcn/ui)
+landing/                   Marketing site (TanStack Start, prerendered; deployed to Cloudflare, not in the binary)
 docs/                      architecture.md, PRD.md, adr/, spec/, ops/, agents/, research/
 scripts/seed.sql           Dev seed (admin@local / changeme)
 ```
