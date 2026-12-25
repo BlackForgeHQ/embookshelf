@@ -13,6 +13,7 @@
 "react/jsx-no-script-url" = "error"
 "react/jsx-no-target-blank" = "error"
 "react/no-children-prop" = "error"
+"react/no-danger" = "error"
 "react/no-danger-with-children" = "error"
 "react/void-dom-elements-no-children" = "error"
 "unicorn/no-thenable" = "error"
