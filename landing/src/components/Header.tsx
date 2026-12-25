@@ -11,6 +11,7 @@ export default function Header() {
       <div className="nav-links">
         <a href="#features">Features</a>
         <a href="#formats">Formats</a>
+        <a href="#ai">AI</a>
         <a href="#run">Run it</a>
         <a href="#config">Config</a>
         <a href="https://github.com/BlackForgeHQ/embookshelf">GitHub</a>
