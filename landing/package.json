@@ -13,7 +13,7 @@
 		"cf-typegen": "wrangler types"
 	},
 	"dependencies": {
-		"@cloudflare/vite-plugin": "^1.26.0",
+		"@cloudflare/vite-plugin": "^2.2.3",
 		"@tailwindcss/vite": "^4.1.18",
 		"@tanstack/react-devtools": "^0.10.2",
 		"@tanstack/react-router": "^1.168.24",
