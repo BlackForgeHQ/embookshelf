@@ -265,6 +265,23 @@ func TestBookDropAcceptSavesAndRegisters(t *testing.T) {
 	}
 }
 
+// A book with no title of its own is named after its file. The stamp Accept
+// adds to keep uploads apart is ours, not part of that name.
+func TestStagedTitleDropsTheUploadStamp(t *testing.T) {
+	h := newIntakeHarness(t)
+	if _, err := h.svc.Accept(context.Background(), "Colour Pages.cbz", strings.NewReader("x")); err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+	for path, want := range map[string]string{
+		h.inserter.sole(t).path:   "Colour Pages",
+		"/bookdrop/Catch-22.epub": "Catch-22", // dropped in the folder, never stamped
+	} {
+		if got := StagedTitle(path); got != want {
+			t.Errorf("StagedTitle(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
 func TestBookDropAcceptRejectsUnsupported(t *testing.T) {
 	h := newIntakeHarness(t)
 	if _, err := h.svc.Accept(context.Background(), "notes.txt", strings.NewReader("x")); !errors.Is(err, ErrUnsupportedFormat) {

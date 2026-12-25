@@ -14,7 +14,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/blackforge/embookshelf/internal/fileproc"
@@ -147,11 +146,10 @@ func BookDropIngest(ctx context.Context, args jobs.BookDropIngestArgs, deps Book
 
 	// Filename fallback: extractors that can't surface a Title (e.g. PDFs
 	// without /Info Title, or sparse OPF metadata) would otherwise leave
-	// the BookDrop list with a blank row. Use the basename without the
-	// extension so the user has something selectable to triage.
+	// the BookDrop list with a blank row. Use the filename so the user
+	// has something selectable to triage.
 	if strings.TrimSpace(res.Title) == "" {
-		base := filepath.Base(item.Path)
-		res.Title = strings.TrimSuffix(base, filepath.Ext(base))
+		res.Title = service.StagedTitle(item.Path)
 	}
 
 	if err := deps.Svc.RecordMetadata(

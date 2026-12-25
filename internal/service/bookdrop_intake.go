@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -148,6 +149,18 @@ func stagingStem(name, ext string) string {
 		return "upload"
 	}
 	return stem
+}
+
+// uploadStamp is the "-<UnixNano>" writeStaged puts after the stem.
+var uploadStamp = regexp.MustCompile(`-\d{19}$`)
+
+// StagedTitle names a staged file whose book carries no title: its filename,
+// without the extension or the stamp. The stamp has to stay in the filename
+// itself — bookdrop_items keeps a row per path, so a second upload reusing a
+// name would be taken for the first.
+func StagedTitle(path string) string {
+	base := filepath.Base(path)
+	return uploadStamp.ReplaceAllString(strings.TrimSuffix(base, filepath.Ext(base)), "")
 }
 
 // writeStaged writes src to a fresh file in dir and reports the path and the
