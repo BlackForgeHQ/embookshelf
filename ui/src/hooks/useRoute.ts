@@ -30,6 +30,6 @@ export function useRouteSearch<T>(parse: (params: URLSearchParams) => T): T {
   const params = useSearchParams()
   // ReadonlyURLSearchParams keeps one identity per navigation, so this
   // re-parses only when the query string actually changes.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: parse is a module-level function
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- parse is a module-level function
   return useMemo(() => parse(new URLSearchParams(params.toString())), [params])
 }

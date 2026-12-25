@@ -196,7 +196,7 @@ function SkeletonRows({ count }: { count: number }) {
     <>
       {Array.from({ length: count }).map((_, i) => (
         <div
-          // biome-ignore lint/suspicious/noArrayIndexKey: skeleton placeholders have no identity beyond their slot
+          // eslint-disable-next-line react/no-array-index-key -- skeleton placeholders have no identity beyond their slot
           key={i}
           className="flex animate-pulse items-center gap-4 px-5 py-4"
         >
@@ -254,9 +254,9 @@ function ProviderRow({
   // whenever any row is toggled, and a refetch must not take away what
   // the admin is typing into a config field.
   const configHash = JSON.stringify(provider.config ?? {})
-  // biome-ignore lint/correctness/useExhaustiveDependencies: configHash is the intended trigger; depending on the schema object itself would re-run on every render
   const source = useMemo(
     () => schemaToForm(schema, provider.config ?? {}),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- configHash is the intended trigger; depending on the schema object itself would re-run on every render
     [configHash]
   )
   const draft = useDraft(source, EMPTY_CONFIG)

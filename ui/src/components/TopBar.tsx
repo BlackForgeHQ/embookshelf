@@ -46,7 +46,7 @@ export function TopBar({
           }}
         >
           {crumbs.map((c, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: the crumb list is positional — two segments of a path may repeat the same label, so position is the only identity
+            // eslint-disable-next-line react/no-array-index-key -- the crumb list is positional — two segments of a path may repeat the same label, so position is the only identity
             <Fragment key={`${i}-${c}`}>
               {i > 0 && (
                 <Icon name="chevron-right" size={12} className="mono" />

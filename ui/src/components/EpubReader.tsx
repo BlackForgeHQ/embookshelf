@@ -64,10 +64,9 @@ export const EpubReader = forwardRef<EpubReaderHandle, Props>(
   ) {
     const containerRef = useRef<HTMLDivElement | null>(null)
     const [booted, setBooted] = useState(false)
-    // biome-ignore lint/suspicious/noExplicitAny: epub.js ships no types for this surface
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- epub.js ships no types for this surface
     const renditionRef = useRef<any>(null)
 
-    // biome-ignore lint/correctness/useExhaustiveDependencies: boots once per url; typography flows through a separate effect so a font change does not tear down the rendition
     useEffect(() => {
       if (!containerRef.current) return
       // Mutable flag captured by cleanup. Boxed in an object so
@@ -75,9 +74,9 @@ export const EpubReader = forwardRef<EpubReaderHandle, Props>(
       // async waits below (otherwise no-unnecessary-condition
       // flags the guards as unreachable).
       const flag = { cancelled: false }
-      // biome-ignore lint/suspicious/noExplicitAny: epub.js ships no types for this surface
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- epub.js ships no types for this surface
       let book: any
-      // biome-ignore lint/suspicious/noExplicitAny: epub.js ships no types for this surface
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- epub.js ships no types for this surface
       let rendition: any
       ;(async () => {
         try {
@@ -113,9 +112,9 @@ export const EpubReader = forwardRef<EpubReaderHandle, Props>(
           // across text inside the iframe. epub.js emits cfiRange + the
           // iframe's `contents` so we can pull the raw string from
           // window.getSelection().
-          // biome-ignore lint/suspicious/noExplicitAny: epub.js ships no types for this surface
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any -- epub.js ships no types for this surface
           rendition.on("selected", (cfiRange: string, contents: any) => {
-            let text = ""
+            let text: string
             try {
               const sel = contents?.window?.getSelection?.()
               text = (sel?.toString() ?? "").trim()
@@ -126,7 +125,7 @@ export const EpubReader = forwardRef<EpubReaderHandle, Props>(
             onSelect?.({ cfiRange, text })
           })
 
-          // biome-ignore lint/suspicious/noExplicitAny: epub.js ships no types for this surface
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any -- epub.js ships no types for this surface
           rendition.on("relocated", (location: any) => {
             if (!location?.start) return
             const cfi: string = location.start.cfi ?? ""
@@ -176,6 +175,7 @@ export const EpubReader = forwardRef<EpubReaderHandle, Props>(
       // Intentionally boot once per URL; typography changes flow through
       // the separate effect below so we don't tear down the rendition for
       // a font swap.
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- boots once per url; typography flows through a separate effect so a font change does not tear down the rendition
     }, [url, initialCfi])
 
     // Live typography — re-apply on change without remounting the book.
@@ -246,7 +246,7 @@ export const EpubReader = forwardRef<EpubReaderHandle, Props>(
   }
 )
 
-// biome-ignore lint/suspicious/noExplicitAny: epub.js ships no types for this surface
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- epub.js ships no types for this surface
 function mapToc(node: any): EpubTocEntry {
   return {
     label: String(node.label ?? "").trim(),

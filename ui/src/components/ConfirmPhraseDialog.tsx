@@ -118,8 +118,7 @@ export function ConfirmPhraseDialog<E = void>({
   useEffect(() => {
     if (open) return
     // Deliberate: setState inside an effect, syncing React state from an
-    // external source. Was suppressed via react-hooks/set-state-in-effect;
-    // Biome has no equivalent rule yet, so there is nothing to suppress.
+    // external source.
     //
     // This is the copy that used to live in three files. A dialog closed
     // half-typed must not reopen with a primed button.

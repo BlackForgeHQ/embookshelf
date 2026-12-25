@@ -10,7 +10,7 @@ make build            # ui-build + go build → ./tmp/embookshelf
 make test             # go test ./...
 make ci-local         # all CI checks in parallel
 make go-lint          # golangci-lint (version pinned in Makefile)
-make ui-lint          # Biome lint (cd ui && bun run lint)
+make ui-lint          # bun lint (needs Bun 1.5+)
 make ui-typecheck     # bun check (needs Bun 1.5+)
 make ui-test          # vitest run
 make migrate          # apply migrations
