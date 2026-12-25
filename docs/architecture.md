@@ -97,7 +97,7 @@ server issues rides along.
 | **Icons** | [lucide-react](https://lucide.dev) (shadcn default) + a 46-icon bespoke set (`Icon.tsx`) | 1.8 |
 | **Toasts** | [sonner](https://sonner.emilkowal.ski/) via shadcn wrapper | 2.0 |
 | **Package manager / runner** | [Bun](https://bun.sh) — `bun install` / `bun run dev` / `bun run build` | 1.x |
-| **Browser telemetry** | `@opentelemetry/sdk-trace-web` + `document-load` / `user-interaction` / `fetch` instrumentations, gated on `NEXT_PUBLIC_OTEL_ENABLED=true` | 2.7 / 0.215 |
+| **Browser telemetry** | `@opentelemetry/sdk-trace` + `document-load` / `user-interaction` / `fetch` instrumentations, gated on `NEXT_PUBLIC_OTEL_ENABLED=true` | 3.2 / 0.303 |
 
 Testing stacks: Go `testing` + `testify` for the backend. UI unit tests
 are wired with **Vitest** + **@testing-library/react** (`bun run test`
