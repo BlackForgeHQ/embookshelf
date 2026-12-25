@@ -6,12 +6,14 @@
 // for production builds that don't need it. Call setupTelemetry() once,
 // as early as possible in the client entry.
 
-import { context as otelContext, trace } from "@opentelemetry/api"
+import { context as otelContext, propagation, trace } from "@opentelemetry/api"
 import { ZoneContextManager } from "@opentelemetry/context-zone"
 import {
-  BatchSpanProcessor,
-  WebTracerProvider,
-} from "@opentelemetry/sdk-trace-web"
+  CompositePropagator,
+  W3CBaggagePropagator,
+  W3CTraceContextPropagator,
+} from "@opentelemetry/core"
+import { BatchSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace"
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http"
 import { resourceFromAttributes } from "@opentelemetry/resources"
 import {
@@ -45,16 +47,26 @@ export function setupTelemetry() {
     "deployment.environment": process.env.NODE_ENV,
   })
 
-  const provider = new WebTracerProvider({
+  const provider = new TracerProvider({
     resource,
     spanProcessors: [
-      new BatchSpanProcessor(new OTLPTraceExporter({ url: endpoint })),
+      new BatchSpanProcessor({
+        exporter: new OTLPTraceExporter({ url: endpoint }),
+      }),
     ],
   })
 
-  provider.register({
-    contextManager: new ZoneContextManager(),
-  })
+  // sdk-trace has no provider.register(); these are the globals it set.
+  trace.setGlobalTracerProvider(provider)
+  propagation.setGlobalPropagator(
+    new CompositePropagator({
+      propagators: [
+        new W3CTraceContextPropagator(),
+        new W3CBaggagePropagator(),
+      ],
+    })
+  )
+  otelContext.setGlobalContextManager(new ZoneContextManager().enable())
 
   registerInstrumentations({
     instrumentations: [
