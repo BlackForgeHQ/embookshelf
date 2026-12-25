@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/contrib/bridges/otelslog"
@@ -78,7 +79,7 @@ type Config struct {
 	ServiceName string
 	Endpoint    string  // host:port for gRPC, base URL for http/protobuf
 	Protocol    string  // "grpc" or "http/protobuf"
-	Insecure    bool    // skip TLS; true is typical for local dev
+	Insecure    bool    // skip TLS for gRPC; an HTTP endpoint's scheme decides
 	SampleRatio float64 // 0.0–1.0 head-based trace sampler
 }
 
@@ -157,6 +158,13 @@ func buildResource(ctx context.Context, serviceName string) (*resource.Resource,
 	)
 }
 
+// signalURL is where one signal posts under an OTLP/HTTP base URL. The
+// exporters use the URL they are given as is: its path, and its scheme,
+// which is why Insecure is left out when there is an endpoint.
+func signalURL(base, signal string) string {
+	return strings.TrimRight(base, "/") + "/v1/" + signal
+}
+
 func newTracerProvider(ctx context.Context, cfg Config, res *resource.Resource) (*sdktrace.TracerProvider, error) {
 	var exp *otlptrace.Exporter
 	var err error
@@ -164,9 +172,8 @@ func newTracerProvider(ctx context.Context, cfg Config, res *resource.Resource) 
 	case "http/protobuf":
 		opts := []otlptracehttp.Option{}
 		if cfg.Endpoint != "" {
-			opts = append(opts, otlptracehttp.WithEndpointURL(cfg.Endpoint))
-		}
-		if cfg.Insecure {
+			opts = append(opts, otlptracehttp.WithEndpointURL(signalURL(cfg.Endpoint, "traces")))
+		} else if cfg.Insecure {
 			opts = append(opts, otlptracehttp.WithInsecure())
 		}
 		exp, err = otlptracehttp.New(ctx, opts...)
@@ -199,9 +206,8 @@ func newMeterProvider(ctx context.Context, cfg Config, res *resource.Resource) (
 	case "http/protobuf":
 		opts := []otlpmetrichttp.Option{}
 		if cfg.Endpoint != "" {
-			opts = append(opts, otlpmetrichttp.WithEndpointURL(cfg.Endpoint))
-		}
-		if cfg.Insecure {
+			opts = append(opts, otlpmetrichttp.WithEndpointURL(signalURL(cfg.Endpoint, "metrics")))
+		} else if cfg.Insecure {
 			opts = append(opts, otlpmetrichttp.WithInsecure())
 		}
 		exp, err = otlpmetrichttp.New(ctx, opts...)
@@ -232,9 +238,8 @@ func newLoggerProvider(ctx context.Context, cfg Config, res *resource.Resource) 
 	case "http/protobuf":
 		opts := []otlploghttp.Option{}
 		if cfg.Endpoint != "" {
-			opts = append(opts, otlploghttp.WithEndpointURL(cfg.Endpoint))
-		}
-		if cfg.Insecure {
+			opts = append(opts, otlploghttp.WithEndpointURL(signalURL(cfg.Endpoint, "logs")))
+		} else if cfg.Insecure {
 			opts = append(opts, otlploghttp.WithInsecure())
 		}
 		exp, err = otlploghttp.New(ctx, opts...)
