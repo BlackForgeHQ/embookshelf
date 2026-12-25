@@ -105,6 +105,33 @@ async fn a_single_h1_over_several_h2s_splits_on_the_h2s() {
     assert!(zip_entry(&bytes, "OEBPS/nav.xhtml").contains(">Two<"));
 }
 
+// A book about HTML is full of tags that are its text, not our markup.
+// Passed through raw they left chapters malformed, and a line opening
+// with <script> swallowed the markdown after it.
+#[tokio::test]
+async fn tags_in_the_text_are_escaped_and_the_engines_own_survive() {
+    let (status, bytes, _) = post_render(serde_json::json!({
+        "markdown": "a <canvas> and `<b>` \u{1}he&#2;re\n\n<script>\n\nstill **bold**\n\n\
+                     x<sup>2</sup> <u>y<sub>i</sub></u>\n\n\
+                     lone <u> and **crossed <s>over** here</s>\n",
+        "title": "T",
+        "author": "",
+        "language": "en",
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let chapter = zip_entry(&bytes, "OEBPS/chapter-1.xhtml");
+    for want in [
+        "<p>a &lt;canvas&gt; and <code>&lt;b&gt;</code> here</p>",
+        "<p>&lt;script&gt;</p>",
+        "<p>still <strong>bold</strong></p>",
+        "<p>x<sup>2</sup> <u>y<sub>i</sub></u></p>",
+        "<p>lone &lt;u&gt; and <strong>crossed &lt;s&gt;over</strong> here&lt;/s&gt;</p>",
+    ] {
+        assert!(chapter.contains(want), "missing {want} in {chapter}");
+    }
+}
+
 #[tokio::test]
 async fn headingless_markdown_becomes_one_chapter() {
     let (status, bytes, _) = post_render(serde_json::json!({
