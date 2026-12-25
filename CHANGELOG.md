@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.14](https://github.com/BlackForgeHQ/embookshelf/compare/v0.6.13...v0.6.14) (2026-12-25)
+
+
+### Bug Fixes
+
+* **deps:** drop vulnerable hugo and update the OpenTelemetry log SDK ([#431](https://github.com/BlackForgeHQ/embookshelf/issues/431)) ([3138dcf](https://github.com/BlackForgeHQ/embookshelf/commit/3138dcfddc3f1c701cab6e9f5595909a798e758e))
+* **telemetry:** post OTLP/HTTP signals under the collector's base URL ([#433](https://github.com/BlackForgeHQ/embookshelf/issues/433)) ([5a9693d](https://github.com/BlackForgeHQ/embookshelf/commit/5a9693d51c4074f464549c7586edb1ea981f4803))
+
 ## [0.6.13](https://github.com/BlackForgeHQ/embookshelf/compare/v0.6.12...v0.6.13) (2026-12-25)
 
 
