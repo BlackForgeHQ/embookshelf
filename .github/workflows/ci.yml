@@ -216,6 +216,33 @@ jobs:
       - run: bun run typecheck
         working-directory: ui
 
+  # Not in the binary or image, so nothing else here would notice it break.
+  landing:
+    name: landing
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.x"
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('landing/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - run: bun install --frozen-lockfile
+        working-directory: landing
+
+      - run: bun run typecheck
+        working-directory: landing
+
+      - run: bun run build
+        working-directory: landing
+
   ui-test:
     name: ui-test
     runs-on: ubuntu-latest

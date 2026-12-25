@@ -27,6 +27,10 @@ ui-build: ## Build the UI static export + sync it into internal/staticfs/dist/
 landing-dev: ## Landing site dev server on :3000
 	cd landing && bun install && bun run dev
 
+.PHONY: landing-typecheck
+landing-typecheck: ## Typecheck the landing site (bun check, Bun 1.5+)
+	cd landing && bun install --frozen-lockfile && bun run typecheck
+
 .PHONY: landing-build
 landing-build: ## Build the landing site into landing/dist/ (Cloudflare deploys it)
 	cd landing && bun install --frozen-lockfile && bun run build
@@ -300,7 +304,7 @@ ui-lint: ## Lint the UI (Biome)
 	cd ui && bun run lint
 
 .PHONY: ui-typecheck
-ui-typecheck: ## Typecheck the UI (tsc --noEmit)
+ui-typecheck: ## Typecheck the UI (bun check, Bun 1.5+)
 	cd ui && bun run typecheck
 
 .PHONY: ui-test
@@ -316,4 +320,4 @@ ui-test: ## Run UI unit tests (Vitest)
 # real object store behind it. It costs a docker compose up and a few
 # seconds.
 .PHONY: ci-local
-ci-local: go-lint test test-s3 ui-install ui-lint ui-typecheck ui-test ui-build build ## Run the same checks CI runs on a PR
+ci-local: go-lint test test-s3 ui-install ui-lint ui-typecheck ui-test ui-build landing-typecheck landing-build build ## Run the same checks CI runs on a PR

@@ -1438,7 +1438,7 @@ Documented here so nobody "simplifies" them away (ADR-0037):
   page module in Node to prerender it. Lazy-load anything that touches
   `window`, `DOMMatrix` and the like on import (see `lib/pdfjs.ts`).
 - **`next-env.d.ts` is generated.** `bun run typecheck` runs
-  `next typegen` before `tsc` so a clean checkout typechecks.
+  `next typegen` before `bun check` so a clean checkout typechecks.
 - [`ui/scripts/sync-dist.ts`](../ui/scripts/sync-dist.ts) (a bun script
   invoked by `bun run build`) copies `ui/out/` into
   `internal/staticfs/dist/`.
