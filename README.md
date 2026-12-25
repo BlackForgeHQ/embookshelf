@@ -2,14 +2,14 @@
 
 Self-hosted, multi-user digital library — Go backend + React UI
 (Next.js static export + shadcn/ui) + Postgres, with optional
-S3-backed storage. EPUB, PDF, comic (CBZ), and audiobook (MP3/M4B)
-readers; full-text search; per-user shelves + smart shelves +
+S3-backed storage. EPUB, PDF, comic (CBZ/CBR/CB7), and audiobook
+(MP3/M4B) readers; full-text search; per-user shelves + smart shelves +
 annotations; metadata enrichment across six providers; live BookDrop
 import queue with drag-and-drop upload; OIDC/SSO (Google / GitHub /
 generic, multi-link); reMarkable device sync; OPDS 1.2 catalog for
 e-readers. Ships as a single binary with the UI embedded.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the technical shape
+See [docs/architecture.md](docs/architecture.md) for the technical shape
 and [docs/prd.md](docs/prd.md) for the product intent + roadmap.
 
 > **2026-07 update — SQLite is no longer supported.** embookshelf is a
@@ -88,7 +88,7 @@ scripts/seed.sql           Dev seed (admin@local / changeme)
 
 ## Development
 
-Prerequisites: **Go 1.25**, **[Bun](https://bun.sh) 1.x**, Docker.
+Prerequisites: **Go 1.26**, **[Bun](https://bun.sh) 1.5+**, Docker.
 
 ```bash
 # One-time
@@ -182,7 +182,7 @@ One release range needs a manual check as well:
 - **Smart shelves** — rule-based auto-populated shelves alongside
   hand-curated ones, both styled with an accent picker.
 - **Readers** — EPUB (epub.js, paginated, TOC, CFI resume), PDF
-  (pdfjs-dist, lazy-rendered pages, `page:N` resume), Comic / CBZ
+  (pdfjs-dist, lazy-rendered pages, `page:N` resume), Comic / CBZ / CBR / CB7
   (server-extracted per-page images, keyboard nav + manga mode), and
   Audiobook (MP3/M4B via `<audio>` + range requests, duration +
   narrator from `dhowden/tag`). One `user_book_progress.resume_cfi`
@@ -254,7 +254,7 @@ One release range needs a manual check as well:
   `library.scan` even after a rename.
 
 ### BookDrop + covers
-- Watcher polls `./bookdrop` every 5 s, extracts EPUB / PDF / CBZ /
+- Watcher polls `./bookdrop` every 5 s, extracts EPUB / PDF / comic /
   audio metadata + cover, surfaces the file for review;
   approve/reject promotes into a real library row and moves the file
   under the target library backend (local copy or S3 PUT).
@@ -504,10 +504,6 @@ encrypts the LLM and text-to-speech keys you paste into the panels.
 See [docs/prd.md § 11 — Planned](docs/prd.md) for the full greenfield
 backlog. Near-term candidates:
 
-- **CBR/CB7 comic reading** — every admitted format now ingests
-  (metadata + cover), but the comic page endpoints read ZIP only, so a
-  RAR- or 7z-packed comic lands on the shelf and downloads rather than
-  opening in the reader.
 - **Per-library permissions** — the user model is currently binary
   (admin / user); a shared instance with mixed audiences needs
   finer-grained library ACLs.
