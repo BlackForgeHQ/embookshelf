@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.15](https://github.com/BlackForgeHQ/embookshelf/compare/v0.6.14...v0.6.15) (2026-12-25)
+
+
+### Documentation
+
+* correct the browser telemetry settings and comic formats ([#470](https://github.com/BlackForgeHQ/embookshelf/issues/470)) ([b7f1345](https://github.com/BlackForgeHQ/embookshelf/commit/b7f13452bdebb753920fbfedca1ca38066fb9781))
+
 ## [0.6.14](https://github.com/BlackForgeHQ/embookshelf/compare/v0.6.13...v0.6.14) (2026-12-25)
 
 
