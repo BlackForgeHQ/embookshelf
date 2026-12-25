@@ -10,7 +10,7 @@
 
 use std::io::Write;
 
-use pulldown_cmark::{html, Options, Parser};
+use pulldown_cmark::{html, Event, Options, Parser};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -146,12 +146,6 @@ fn chapter_marker(markdown: &str) -> &'static str {
 }
 
 fn chapter_xhtml(title: &str, markdown: &str) -> String {
-    let parser = Parser::new_ext(
-        markdown,
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
-    );
-    let mut body = String::new();
-    html::push_html(&mut body, parser);
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
@@ -162,17 +156,76 @@ fn chapter_xhtml(title: &str, markdown: &str) -> String {
 </html>
 "#,
         escape(title),
-        xhtmlize(&body)
+        body_xhtml(markdown)
     )
 }
 
-/// pulldown-cmark emits HTML5; EPUB wants XHTML. The three void
-/// elements it actually produces are self-closed here — a full
-/// serializer for three tags would be the speculative generality.
-fn xhtmlize(html: &str) -> String {
-    html.replace("<br>", "<br/>")
-        .replace("<hr>", "<hr/>")
-        .replace("<hr >", "<hr/>")
+/// The inline markup pdf-inspector writes around text. Any other `<` in
+/// the markdown is the book's own text, which the engine does not escape.
+const ENGINE_TAGS: [&str; 8] = [
+    "<u>", "</u>", "<s>", "</s>", "<sup>", "</sup>", "<sub>", "</sub>",
+];
+
+/// Stands in for a literal `<` while the markdown is parsed, so a line
+/// opening with `<script>` cannot start an HTML block. Free to use:
+/// `illegal_in_xml` strips it from the text first.
+const LITERAL_LT: char = '\u{1}';
+
+/// Markdown → well-formed XHTML. Engine tags survive when they pair up
+/// inside one element; every other tag is escaped and shown as text.
+fn body_xhtml(markdown: &str) -> String {
+    let markdown = markdown.replace(illegal_in_xml, "");
+    let mut source = String::with_capacity(markdown.len());
+    for (i, c) in markdown.char_indices() {
+        let literal = c == '<' && !ENGINE_TAGS.iter().any(|t| markdown[i..].starts_with(t));
+        source.push(if literal { LITERAL_LT } else { c });
+    }
+
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let events: Vec<Event> = Parser::new_ext(&source, options).collect();
+    let mut paired = vec![false; events.len()];
+    let mut open: Vec<usize> = Vec::new();
+    for (i, event) in events.iter().enumerate() {
+        match event {
+            Event::Start(_) => open.push(i),
+            // Closing an element drops the engine tags left open in it.
+            Event::End(_) => {
+                while matches!(open.pop(), Some(j) if !matches!(events[j], Event::Start(_))) {}
+            }
+            Event::InlineHtml(tag) => match (tag.strip_prefix("</"), open.last()) {
+                (None, _) => open.push(i),
+                (Some(name), Some(&j)) if matches!(&events[j], Event::InlineHtml(t) if t[1..] == *name) =>
+                {
+                    paired[i] = true;
+                    paired[j] = true;
+                    open.pop();
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    let mut body = String::new();
+    html::push_html(
+        &mut body,
+        events
+            .into_iter()
+            .zip(paired)
+            .map(|(event, paired)| match event {
+                Event::InlineHtml(tag) if !paired => Event::Text(tag),
+                Event::Html(tag) => Event::Text(tag),
+                event => event,
+            }),
+    );
+    // Again after parsing: an entity such as `&#2;` decodes to one.
+    body.replace(LITERAL_LT, "&lt;").replace(illegal_in_xml, "")
+}
+
+/// Characters XML 1.0 cannot carry, escaped or not (and the C1 controls,
+/// which it can but no reader shows).
+fn illegal_in_xml(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\t' | '\n' | '\r')) || matches!(c, '\u{fffe}' | '\u{ffff}')
 }
 
 fn opf(title: &str, author: &str, language: &str, chapter_count: usize) -> String {
@@ -256,7 +309,8 @@ fn non_empty<'a>(s: &'a str, fallback: &'a str) -> &'a str {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
+    s.replace(illegal_in_xml, "")
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
