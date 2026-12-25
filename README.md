@@ -493,9 +493,9 @@ encrypts the LLM and text-to-speech keys you paste into the panels.
 | --- | --- | --- |
 | `OTEL_ENABLED` | `false` | Emit server traces/metrics/logs via OTLP |
 | `OTEL_SERVICE_NAME` | `embookshelf` | Resource service.name |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset)_ | OTLP collector endpoint |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset)_ | OTLP collector: `host:port` for `grpc`, base URL for `http/protobuf` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | `grpc` or `http/protobuf` |
-| `OTEL_EXPORTER_OTLP_INSECURE` | `true` | Disable TLS (local LGTM) |
+| `OTEL_EXPORTER_OTLP_INSECURE` | `true` | Disable TLS for `grpc` (local LGTM); `http/protobuf` follows the URL scheme |
 | `OTEL_TRACES_SAMPLER_ARG` | `1.0` | Sample ratio (0.0–1.0) |
 | `NEXT_PUBLIC_OTEL_ENABLED` | `false` | Browser-side SDK opt-in (build-time) |
 

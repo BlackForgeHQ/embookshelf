@@ -1532,9 +1532,9 @@ logs via OTLP. Standard `OTEL_*` env vars are honored too.
 |----------|---------|---------|
 | `OTEL_ENABLED` | `false` | Master switch |
 | `OTEL_SERVICE_NAME` | `embookshelf` | Resource service.name |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | OTLP collector endpoint |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | OTLP collector: `host:port` for `grpc`, base URL for `http/protobuf` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | `grpc` or `http/protobuf` |
-| `OTEL_EXPORTER_OTLP_INSECURE` | `true` | Disable TLS (for local LGTM) |
+| `OTEL_EXPORTER_OTLP_INSECURE` | `true` | Disable TLS for `grpc` (local LGTM); `http/protobuf` follows the URL scheme |
 | `OTEL_TRACES_SAMPLER_ARG` | `1.0` | Sample ratio (0.0–1.0) |
 
 The browser SDK uses `NEXT_PUBLIC_OTEL_ENABLED=true` (inlined at build
