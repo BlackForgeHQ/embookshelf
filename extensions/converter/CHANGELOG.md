@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.5](https://github.com/BlackForgeHQ/embookshelf/compare/embookshelf-converter-v0.1.4...embookshelf-converter-v0.1.5) (2026-12-25)
+
+
+### Bug Fixes
+
+* **converter:** show tags in a book's text instead of emitting them ([#429](https://github.com/BlackForgeHQ/embookshelf/issues/429)) ([a99b1e4](https://github.com/BlackForgeHQ/embookshelf/commit/a99b1e400b321ee89ec4170ada5e1a7527e7804e))
+* **deps:** patch vulnerable zip and klauspost/compress, repair Dependabot ([#416](https://github.com/BlackForgeHQ/embookshelf/issues/416)) ([cc034c6](https://github.com/BlackForgeHQ/embookshelf/commit/cc034c6ce8e22ad7ba52c4666481f3e06c27891e))
+
 ## [0.1.4](https://github.com/BlackForgeHQ/embookshelf/compare/embookshelf-converter-v0.1.3...embookshelf-converter-v0.1.4) (2026-11-19)
 
 
