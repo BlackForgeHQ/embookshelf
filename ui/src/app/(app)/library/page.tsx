@@ -252,7 +252,7 @@ function ShelfLayout({
   return (
     <div className="flex flex-col gap-10">
       {chunks.map((row, ri) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: rows are fixed-size chunks of the book list — the chunk index is the row
+        // eslint-disable-next-line react/no-array-index-key -- rows are fixed-size chunks of the book list — the chunk index is the row
         <div key={ri} className="shelf-row">
           <div className="relative w-full max-w-full overflow-hidden">
             <div className="flex snap-x gap-4 overflow-x-auto pb-4">
@@ -412,7 +412,6 @@ function LoadingGrid() {
       className="grid grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-x-6 gap-y-8"
     >
       {Array.from({ length: 12 }, (_, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: identical static placeholders; position is the identity
         <div key={i} className="flex flex-col gap-2">
           <Skeleton className="aspect-2/3 w-full rounded-[2px]" />
           <Skeleton className="h-3 w-4/5 rounded-[2px]" />

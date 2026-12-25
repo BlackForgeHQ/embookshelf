@@ -47,7 +47,6 @@ export const PdfReader = forwardRef<PdfReaderHandle, Props>(
     const [currentPage, setCurrentPage] = useState(initialPage ?? 1)
     const initialScrollDone = useRef(false)
 
-    // biome-ignore lint/correctness/useExhaustiveDependencies: boots the document once per url; including the render callbacks would destroy and reload the PDF on every parent render
     useEffect(() => {
       // Explicit `: boolean` widens the type so the linter doesn't
       // narrow to literal-false — the cleanup closure mutates it.
@@ -81,6 +80,7 @@ export const PdfReader = forwardRef<PdfReaderHandle, Props>(
         cancelled = true
         void loaded?.loadingTask.destroy()
       }
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- boots the document once per url; including the render callbacks would destroy and reload the PDF on every parent render
     }, [url])
 
     // Jump to initialPage once the container is mounted and doc is ready.
@@ -239,7 +239,7 @@ function PdfPage({
     return () => {
       cancelled = true
       try {
-        // biome-ignore lint/suspicious/noExplicitAny: pdfjs-dist exposes this callback payload untyped
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- pdfjs-dist exposes this callback payload untyped
         ;(renderTask as any)?.cancel?.()
       } catch {
         // ignore

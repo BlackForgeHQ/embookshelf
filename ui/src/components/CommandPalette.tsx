@@ -67,8 +67,7 @@ export function CommandPalette({ open, onOpenChange }: Props) {
     const b = data.books[0]
     if (b) {
       // Deliberate: setState inside an effect, syncing React state from an
-      // external source. Was suppressed via react-hooks/set-state-in-effect;
-      // Biome has no equivalent rule yet, so there is nothing to suppress.
+      // external source.
       setSelected(`book ${b.id} ${b.title} ${b.author}`)
       return
     }

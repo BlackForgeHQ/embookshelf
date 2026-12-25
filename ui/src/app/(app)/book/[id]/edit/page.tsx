@@ -76,8 +76,7 @@ export default function MetadataEditor() {
     if (book.data && !hydrated) {
       const seeded = bookToForm(book.data)
       // Deliberate: setState inside an effect, syncing React state from an
-      // external source. Was suppressed via react-hooks/set-state-in-effect;
-      // Biome has no equivalent rule yet, so there is nothing to suppress.
+      // external source.
       setForm(seeded)
       baselineRef.current = seeded
       setHydrated(true)
@@ -85,8 +84,7 @@ export default function MetadataEditor() {
   }, [book.data, hydrated])
 
   const dirtyCount = useMemo(
-    // Deliberate ref access. Was suppressed via react-hooks/refs; Biome has
-    // no equivalent rule yet, so there is nothing to suppress.
+    // Deliberate ref access.
     () => dirtyFieldCount(form, baselineRef.current),
     [form]
   )

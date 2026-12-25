@@ -1,0 +1,24 @@
+# `bun lint` settings. Bun's default rules apply; these are the extra ones.
+# Skipped here because `bun check` reports them: type-only imports,
+# duplicate keys and the like. Accessibility rules (jsx-a11y) are off too:
+# worth turning on, but as their own change.
+[lint.rules]
+"array-callback-return" = "error"
+"eqeqeq" = ["error", "always", { null = "ignore" }]
+"no-constructor-return" = "error"
+"no-eval" = "error"
+"no-self-compare" = "error"
+"no-unreachable" = "error"
+"react/jsx-no-comment-textnodes" = "error"
+"react/jsx-no-script-url" = "error"
+"react/jsx-no-target-blank" = "error"
+"react/no-children-prop" = "error"
+"react/no-danger" = "error"
+"react/no-danger-with-children" = "error"
+"react/void-dom-elements-no-children" = "error"
+"unicorn/no-thenable" = "error"
+
+"no-template-curly-in-string" = "warn"
+"oxc/no-accumulating-spread" = "warn"
+"react/no-array-index-key" = "warn"
+"unicorn/no-document-cookie" = "warn"

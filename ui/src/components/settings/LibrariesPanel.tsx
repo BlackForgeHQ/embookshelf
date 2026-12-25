@@ -355,7 +355,7 @@ function LibraryRowSkeleton({ count }: { count: number }) {
     <>
       {Array.from({ length: count }).map((_, i) => (
         <div
-          // biome-ignore lint/suspicious/noArrayIndexKey: skeleton placeholders have no identity beyond their slot
+          // eslint-disable-next-line react/no-array-index-key -- skeleton placeholders have no identity beyond their slot
           key={i}
           className="grid grid-cols-[72px_minmax(0,1fr)_auto] items-start gap-x-8 border-b border-rule-soft py-7"
           style={{
@@ -417,8 +417,7 @@ function LibraryCreatorDialog({
   useEffect(() => {
     if (open) return
     // Deliberate: setState inside an effect, syncing React state from an
-    // external source. Was suppressed via react-hooks/set-state-in-effect;
-    // Biome has no equivalent rule yet, so there is nothing to suppress.
+    // external source.
     setName("")
     setKind("local")
     setScanOnCreate(true)

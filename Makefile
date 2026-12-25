@@ -300,7 +300,7 @@ go-lint: ## Run golangci-lint (pinned version fetched via `go run` if not on PAT
 	fi
 
 .PHONY: ui-lint
-ui-lint: ## Lint the UI (Biome)
+ui-lint: ## Lint the UI (bun lint, Bun 1.5+)
 	cd ui && bun run lint
 
 .PHONY: ui-typecheck

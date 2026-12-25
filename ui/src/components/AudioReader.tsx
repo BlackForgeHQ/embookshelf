@@ -81,7 +81,6 @@ export const AudioReader = forwardRef<AudioReaderHandle, Props>(
     const onPlayingChangeRef = useRef(onPlayingChange)
     onPlayingChangeRef.current = onPlayingChange
 
-    // biome-ignore lint/correctness/useExhaustiveDependencies: the handle closes over refs rather than values, so rebuilding it on every dep change would churn the identity the parent holds
     useImperativeHandle(
       ref,
       () => ({
@@ -115,6 +114,7 @@ export const AudioReader = forwardRef<AudioReaderHandle, Props>(
           a.playbackRate = rate
         },
       }),
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- the handle closes over refs rather than values, so rebuilding it on every dep change would churn the identity the parent holds
       [duration]
     )
 
@@ -155,11 +155,12 @@ export const AudioReader = forwardRef<AudioReaderHandle, Props>(
 
     // Reset when the URL changes (e.g. switching audiobooks within the
     // same shell mount).
-    // biome-ignore lint/correctness/useExhaustiveDependencies: url is listed deliberately: this effect exists to reset playback state when the source changes, and dropping the dep would silently stop it firing
     useEffect(() => {
       setDuration(0)
       setChapterIndex(-1)
       initialApplied.current = false
+      // url is listed deliberately: this effect exists to reset playback state
+      // when the source changes, and dropping the dep would stop it firing.
     }, [url])
 
     return (
