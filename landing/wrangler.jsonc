@@ -11,6 +11,6 @@
 		"html_handling": "auto-trailing-slash",
 		"not_found_handling": "404-page"
 	},
-	// Required by `wrangler preview`, which Cloudflare runs for every branch.
+	// Required by `wrangler preview`, which publishes the pull request previews.
 	"previews": {}
 }
