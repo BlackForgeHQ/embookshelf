@@ -127,6 +127,7 @@ embookshelf/
 │
 ├── internal/                       # Backend packages — tiered below
 ├── ui/                             # Next.js static export (React 19 + Tailwind 4 + shadcn/ui)
+├── landing/                        # Marketing site (TanStack Start → Cloudflare); not in the binary or image
 ├── scripts/seed.sql                # Dev seed — admin@local / changeme
 ├── docs/                           # ARCHITECTURE.md + prd.md + adr/ + spec/ + superpowers/
 ├── Dockerfile                      # Multi-stage (bun build ui → go build → distroless)
