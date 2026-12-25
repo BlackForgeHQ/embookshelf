@@ -139,8 +139,8 @@ const ENV_S3: Array<EnvVar> = [
 
 const ENV_OTEL: Array<EnvVar> = [
   { name: 'OTEL_ENABLED', def: 'false', note: 'Server traces, metrics and logs over OTLP. Off means no telemetry leaves the box.' },
-  { name: 'OTEL_EXPORTER_OTLP_ENDPOINT', def: 'unset', note: 'Collector endpoint. Protocol via OTEL_EXPORTER_OTLP_PROTOCOL (grpc).' },
-  { name: 'VITE_OTEL_ENABLED', def: 'false', note: 'Browser SDK opt-in. Build-time, so it only applies to a UI you build yourself.' },
+  { name: 'OTEL_EXPORTER_OTLP_ENDPOINT', def: 'unset', note: 'Collector address: host:port for grpc (the default), a base URL when OTEL_EXPORTER_OTLP_PROTOCOL is http/protobuf.' },
+  { name: 'NEXT_PUBLIC_OTEL_ENABLED', def: 'false', note: 'Browser SDK opt-in. Build-time, so it only applies to a UI you build yourself.' },
 ]
 
 function EnvTable({ title, vars }: { title: string; vars: Array<EnvVar> }) {
@@ -167,7 +167,7 @@ function LandingPage() {
       <section className="hero">
         <div className="hero-inner">
           <div>
-            <div className="hero-eyebrow">v0.6.7 · Self-hosted · Open source · AGPL-3.0</div>
+            <div className="hero-eyebrow">Self-hosted · Open source · AGPL-3.0</div>
             <h1 className="hero-headline">
               Books you own,<br />shelved <em>your way.</em>
             </h1>
@@ -199,7 +199,7 @@ function LandingPage() {
               </a>
             </div>
             <p className="hero-note mono">
-              One container + Postgres · OPDS 1.2 · reMarkable · send-to-Kindle
+              One container + Postgres · OPDS 1.2 · MCP · reMarkable · send-to-Kindle
             </p>
           </div>
 
@@ -308,8 +308,8 @@ function LandingPage() {
               <div className="feature-h3">Smart shelves</div>
               <p className="feature-p">
                 Rule-based shelves that populate themselves — "essays rated 4★+",
-                "unread, added this year" — alongside hand-curated ones. Both get
-                an accent colour and a Lucide icon.
+                "unread, published since 2020" — alongside hand-curated ones. Both
+                get an accent colour and an icon.
               </p>
             </div>
 
@@ -393,10 +393,10 @@ function LandingPage() {
               </svg>
               <div className="feature-h3">Converter extension</div>
               <p className="feature-p">
-                An optional sidecar image that turns a PDF into Markdown — and
-                from there into a generated EPUB. It classifies the PDF first and
-                refuses scanned or sparse files loudly instead of producing
-                nonsense. Everything else works without it.
+                An optional sidecar image that turns a PDF into Markdown, and from
+                there into an EPUB. The PDF's bookmarks become the chapters, and
+                pages with no readable text are listed on the book instead of
+                going missing quietly. Everything else works without it.
               </p>
             </div>
 
@@ -442,6 +442,70 @@ function LandingPage() {
                 library is backed by the filesystem or by S3 — MinIO, R2, B2,
                 AWS — with presigned delivery, and edit-time renames copy first
                 so links issued a minute ago still resolve.
+              </p>
+            </div>
+
+            <div className="feature-card">
+              <svg
+                className="feature-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z" />
+                <path d="M8 8h8M8 12h5" />
+              </svg>
+              <div className="feature-h3">Your library in your assistant</div>
+              <p className="feature-p">
+                A built-in MCP server lets Claude, Cursor and other assistants
+                search your library, read a book's text and look up your
+                highlights. Read-only, off until an admin turns it on, and each
+                person's token sees only what they can.
+              </p>
+            </div>
+
+            <div className="feature-card">
+              <svg
+                className="feature-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z" />
+              </svg>
+              <div className="feature-h3">Highlights &amp; stats</div>
+              <p className="feature-p">
+                Highlight a passage, leave a note in the margin, and find them all
+                again in the Notebook. Reading sessions add up to a heatmap of
+                when and how much you read — or switch recording off.
+              </p>
+            </div>
+
+            <div className="feature-card">
+              <svg
+                className="feature-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M12 2l9 5v10l-9 5-9-5V7z" />
+                <path d="M3 7l9 5 9-5M12 12v10" />
+              </svg>
+              <div className="feature-h3">Compose or Kubernetes</div>
+              <p className="feature-p">
+                One compose file for a home server, or a Helm chart published with
+                every release. The chart runs the app and the converter together,
+                in versions released to match.
               </p>
             </div>
           </div>
@@ -511,21 +575,21 @@ function LandingPage() {
               <h2 className="section-h2">A reading experience that respects the text.</h2>
               <p className="section-sub">
                 The embookshelf reader uses Literata — commissioned for Google
-                Play Books — as its default reading face. Margins, line height,
-                font size, and theme are saved per-user.
+                Play Books — as its default reading face. Theme, font, size and
+                line height are saved per user.
               </p>
               <ul className="reader-checklist">
                 <li>
                   <CheckIcon />
-                  Drop cap, hanging punctuation, justified text
+                  Light, sepia and dark themes, one page or two
                 </li>
                 <li>
                   <CheckIcon />
-                  Table of contents sidebar, highlights, margin notes
+                  Table of contents, bookmarks, highlights, margin notes
                 </li>
                 <li>
                   <CheckIcon />
-                  Chrome fades after 2 seconds — text only
+                  Hide the toolbar when you want just the page
                 </li>
                 <li>
                   <CheckIcon />
@@ -590,10 +654,11 @@ function LandingPage() {
                 Optional AI,<br />on your own hardware.
               </h2>
               <p className="section-sub">
-                Reading guides, narration and PDF conversion are all off by
-                default and all configured in the admin UI — not by env var — so
-                credentials are encrypted at rest and change without a restart.
-                Point them at a local model and nothing leaves your machine.
+                Reading guides, narration, PDF conversion and the MCP server are
+                all off by default and all configured in the admin UI — not by
+                env var — so credentials are encrypted at rest and change without
+                a restart. Point guides and narration at a local model and your
+                books never leave your machine.
               </p>
               <div className="deploy-note" style={{ marginTop: '24px' }}>
                 <svg
@@ -610,9 +675,10 @@ function LandingPage() {
                   <path d="M12 16v-4M12 8h.01" />
                 </svg>
                 <span>
-                  Every panel has a <strong>Test connection</strong> button that
-                  spends one short request, so a wrong key surfaces now rather
-                  than forty minutes into a run.
+                  Reading guides and audiobooks have a{' '}
+                  <strong>Test connection</strong> button that spends one short
+                  request, so a wrong key surfaces now rather than forty minutes
+                  into a run.
                 </span>
               </div>
             </div>
@@ -650,8 +716,22 @@ function LandingPage() {
                   <p className="ai-desc">
                     A separate image on the compose-internal network. Point the
                     panel at <code>http://converter:6070</code> and a PDF gains a
-                    Markdown rendition — which is what a reading guide for a PDF
-                    feeds on — plus an optional generated EPUB.
+                    Markdown rendition — which is what guides and assistants read
+                    — plus an optional generated EPUB. Only a PDF with no text on
+                    any page, such as a scan, is refused.
+                  </p>
+                </div>
+                <div className="ai-item">
+                  <div className="ai-head">
+                    <span className="ai-name">MCP server</span>
+                    <span className="ai-tag mono">Settings → MCP</span>
+                  </div>
+                  <p className="ai-desc">
+                    Served at <code>/mcp</code> by the same binary. Create a token
+                    under <em>Account → MCP access</em> and paste the ready-made
+                    setup into Claude Code, Claude Desktop, Cursor or another MCP
+                    client. What an assistant reads goes to the model behind it,
+                    so choose one you trust with your books.
                   </p>
                 </div>
               </div>
@@ -686,15 +766,15 @@ function LandingPage() {
                 <div className="sync-item">
                   <span className="sync-dot" style={{ background: 'var(--color-editorial-accent)' }} />
                   <div>
-                    <div className="sync-name">Existing Postgres</div>
-                    <div className="sync-desc">docker run with DATABASE_URL</div>
+                    <div className="sync-name">Kubernetes</div>
+                    <div className="sync-desc">Helm chart · app + converter</div>
                   </div>
                 </div>
                 <div className="sync-item">
                   <span className="sync-dot" style={{ background: 'oklch(0.58 0.015 250)' }} />
                   <div>
-                    <div className="sync-name">Converter profile</div>
-                    <div className="sync-desc">--profile converter · optional sidecar</div>
+                    <div className="sync-name">Existing Postgres</div>
+                    <div className="sync-desc">docker run with DATABASE_URL</div>
                   </div>
                 </div>
                 <div className="sync-item">
@@ -713,7 +793,7 @@ function LandingPage() {
                 <pre className="deploy-code">
                   <span className="comment"># The whole stack: app + Postgres</span>
                   {'\n'}services:{'\n'}  embookshelf:{'\n'}    image: <span className="accent">ghcr.io/blackforgehq/embookshelf:latest</span>
-                  {'\n'}    ports: ["<span className="green">127.0.0.1:6060</span>:6060"]{'\n'}    environment:{'\n'}      DATABASE_URL: <span className="green">postgres://…@postgres-embookshelf:5432/embookshelf</span>
+                  {'\n'}    ports: ["<span className="green">127.0.0.1:6060</span>:6060"]{'\n'}    environment:{'\n'}      DATABASE_URL: <span className="green">postgres://…:5432/embookshelf</span>
                   {'\n'}      APP_URL: <span className="green">https://books.example.com</span>
                   {'\n'}      EMBOOKSHELF_SECRET_KEY: <span className="green">${'{'}EMBOOKSHELF_SECRET_KEY{'}'}</span>
                   {'\n'}    volumes:{'\n'}      - <span className="accent">embookshelf_data:/data</span>
@@ -763,13 +843,16 @@ function LandingPage() {
                 <li className="step">
                   <span className="step-num mono">1</span>
                   <div className="step-body">
-                    <div className="step-title">Write a .env next to the compose file</div>
-                    <pre className="step-code mono">{`POSTGRES_PASSWORD=$(openssl rand -hex 24)
+                    <div className="step-title">Create a .env next to the compose file</div>
+                    <pre className="step-code mono">{`cat > .env <<EOF
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
 APP_URL=https://books.example.com
 SESSION_SECRET=$(openssl rand -hex 32)
-EMBOOKSHELF_SECRET_KEY=$(openssl rand -base64 32)`}</pre>
+EMBOOKSHELF_SECRET_KEY=$(openssl rand -base64 32)
+EOF`}</pre>
                     <div className="step-note">
-                      All four are required — the compose file refuses to start
+                      Run this in a shell, with your own <code>APP_URL</code>. All
+                      four are required — the compose file refuses to start
                       without them. Keep <code>EMBOOKSHELF_SECRET_KEY</code>: it
                       decrypts every stored credential, and it belongs in your
                       backups alongside the database.
@@ -822,7 +905,7 @@ EMBOOKSHELF_SECRET_KEY=$(openssl rand -base64 32)`}</pre>
                   <span className="step-num mono">1</span>
                   <div className="step-body">
                     <div className="step-title">Prerequisites</div>
-                    <div className="step-note">Go 1.25, Bun 1.x, Docker.</div>
+                    <div className="step-note">Go 1.26, Bun 1.5+, Docker.</div>
                   </div>
                 </li>
                 <li className="step">
@@ -838,9 +921,9 @@ make converter-up # optional sidecar on :6070`}</pre>
                   <span className="step-num mono">3</span>
                   <div className="step-body">
                     <div className="step-title">Iterate</div>
-                    <pre className="step-code mono">{`make up   # Go on :6060 + Vite on :5173`}</pre>
+                    <pre className="step-code mono">{`make up   # Go on :6060 + Next.js on :5173`}</pre>
                     <div className="step-note">
-                      Open <code>http://localhost:5173</code>. Vite proxies{' '}
+                      Open <code>http://localhost:5173</code>. Next.js forwards{' '}
                       <code>/api</code>, <code>/opds</code> and{' '}
                       <code>/events</code> to the Go server, so cookies and SSE
                       keep flowing. <code>make seed</code> gives you{' '}
@@ -864,11 +947,29 @@ make converter-up # optional sidecar on :6070`}</pre>
           </div>
 
           <div className="callout">
+            <div className="callout-title">Running Kubernetes?</div>
+            <p className="callout-body">
+              Install the Helm chart instead. Bring your own ingress and Postgres:
+            </p>
+            <pre className="step-code mono">{`kubectl create secret generic embookshelf \\
+  --from-literal=EMBOOKSHELF_SECRET_KEY=$(openssl rand -base64 32)
+
+helm install embookshelf oci://ghcr.io/blackforgehq/charts/embookshelf \\
+  --set appUrl=https://books.example.com`}</pre>
+            <p className="callout-body">
+              The database URL comes from the <code>uri</code> key of a Secret
+              named <code>embookshelf-db-app</code>, which is what CloudNativePG
+              creates for a cluster called <code>embookshelf-db</code>. Point{' '}
+              <code>database.secretName</code> at another Secret if yours differs.
+            </p>
+          </div>
+
+          <div className="callout">
             <div className="callout-title">Coming from a SQLite install?</div>
             <p className="callout-body">
-              embookshelf has been Postgres-only since ADR-0023, and this release
-              refuses to boot on a <code>sqlite://</code> DSN. Migrate in one
-              command, into an empty database:
+              embookshelf is Postgres-only and refuses to boot on a{' '}
+              <code>sqlite://</code> DSN. Migrate in one command, into an empty
+              database:
             </p>
             <pre className="step-code mono">{`DATABASE_URL='postgres://user:pass@host:5432/embookshelf' \\
   embookshelf import-sqlite --from ./data/embookshelf.db`}</pre>
@@ -886,8 +987,8 @@ make converter-up # optional sidecar on :6070`}</pre>
           <div className="section-label">Configuration</div>
           <h2 className="section-h2">Env for the machine. UI for everything else.</h2>
           <p className="section-sub">
-            Metadata providers, OIDC, SMTP, reading guides, audiobooks and the
-            converter are configured in the admin UI and stored in{' '}
+            Metadata providers, OIDC, SMTP, reading guides, audiobooks, the
+            converter and MCP are configured in the admin UI and stored in{' '}
             <code>app_settings</code> — changeable without a restart, encrypted
             at rest. The env vars below are the ones the process needs before it
             can serve a request. All are optional unless noted.
@@ -901,29 +1002,36 @@ make converter-up # optional sidecar on :6070`}</pre>
             <div className="callout-title">What changed recently</div>
             <ul className="callout-list">
               <li>
-                <strong>Postgres only.</strong> The dual-dialect machinery, FTS5
-                search and the polling queue are gone; jobs run on River inside
-                the same database. A <code>sqlite://</code> DSN now refuses to
-                boot.
+                <strong>MCP server.</strong> Assistants can search and read your
+                library over <code>/mcp</code>, with a token per person that you
+                can revoke at any time.
               </li>
               <li>
-                <strong>AI panels replaced env vars.</strong> Reading guides,
-                audiobooks and the converter each live in Settings.{' '}
-                <code>EMBOOKSHELF_SECRET_KEY</code> is the only variable they
-                care about — it encrypts the keys you paste in.
+                <strong>PDFs convert page by page.</strong> A PDF with some
+                scanned pages used to be refused. Now the readable pages convert
+                and the missing ones are listed. Tags inside a book's text, such
+                as code samples, survive the trip to EPUB.
               </li>
               <li>
-                <strong>S3 BookDrop.</strong> Set{' '}
-                <code>EMBOOKSHELF_S3_BOOKDROP_PREFIX</code> and objects written
-                to that prefix are staged like local drops. Polls once a minute
-                by default; every tick is a billable LIST.
+                <strong>Helm chart.</strong> Published with every release, at the
+                same version number as the app.
               </li>
               <li>
-                <strong>Comics are readable, not just shelved.</strong> CBR and
-                CB7 join CBZ in the web reader, and FB2, MOBI and AZW3 ingest
-                with metadata and covers.
+                <strong>Narrower S3 credentials.</strong> A key that can only list,
+                read and write objects is enough, such as a Cloudflare R2{' '}
+                <em>Object Read &amp; Write</em> token.
               </li>
             </ul>
+            <p className="callout-body" style={{ marginTop: '14px' }}>
+              Everything else is in the{' '}
+              <a
+                href="https://github.com/BlackForgeHQ/embookshelf/blob/main/CHANGELOG.md"
+                style={{ textDecoration: 'underline' }}
+              >
+                changelog
+              </a>
+              .
+            </p>
           </div>
         </div>
       </section>
