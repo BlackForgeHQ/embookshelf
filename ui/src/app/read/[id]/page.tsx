@@ -246,7 +246,7 @@ function TextReaderShell({ book }: { book: BookDetail }) {
 
   // Progress state mirrors what the reader reports. Used for the bottom
   // scrubber and to compose the token we persist on unmount.
-  const [percent, setPercent] = useState(0)
+  const [percent, setPercent] = useState(book.progress)
   const [cfiState, setCfiState] = useState<string>(initialCfi ?? "")
 
   // Pending selection — set by rendition.on('selected'), cleared when
@@ -301,9 +301,11 @@ function TextReaderShell({ book }: { book: BookDetail }) {
   )
 
   const onEpubProgress = (p: EpubProgress) => {
-    setPercent(p.percent)
+    // Until the reader knows the percentage, the saved one still stands.
+    const progress = p.percent ?? book.progress
+    setPercent(progress)
     setCfiState(p.cfi)
-    reportPosition(p.percent, { kind: "cfi", cfi: p.cfi })
+    reportPosition(progress, { kind: "cfi", cfi: p.cfi })
   }
 
   // Derived labels. An EPUB has no page count, so how far through it the
