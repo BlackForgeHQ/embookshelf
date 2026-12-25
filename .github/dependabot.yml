@@ -43,6 +43,26 @@ updates:
           - "@tailwindcss/*"
           - tw-animate-css
 
+  # One PR a week for the routine updates: merging one redeploys the site.
+  - package-ecosystem: bun
+    directory: /landing
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps-landing)"
+    labels:
+      - dependencies
+      - landing
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
   - package-ecosystem: cargo
     directory: /extensions/converter
     schedule:
