@@ -36,20 +36,3 @@ export function validatePages(raw: string): string | null {
   if (n <= 0) return "Pages must be a positive integer."
   return null
 }
-
-export type ValidatableField = "isbn13" | "isbn10" | "year" | "pages"
-
-export function validateField(field: string, value: string): string | null {
-  switch (field) {
-    case "isbn13":
-      return validateIsbn13(value)
-    case "isbn10":
-      return validateIsbn10(value)
-    case "year":
-      return validateYear(value)
-    case "pages":
-      return validatePages(value)
-    default:
-      return null
-  }
-}

@@ -214,6 +214,12 @@ The rules it owns: short text fields trimmed (Description kept verbatim, it is p
 
 Two behaviours that surprise callers, both pinned by tests: setting `PublishDate` **also sets Year** (Year is a denormalised display column and would otherwise go stale), so a patch carrying both ends up with the date's year; and an unparseable `PublishDate` is silently ignored rather than rejected. Field *content* — ISBN shape, a plausible year — is validated only in the browser, so a non-UI caller can store neither.
 
+### Metadata draft
+
+`BookDraft` + `bookChanges` (`ui/src/lib/book-form.ts`); what the user typed on the edit route, held over the book as it stands. A field nobody touched is not in the draft, so a save sends a [[Book patch]] of only what changed, and an open form neither undoes nor hides what auto-enrich or another tab did meanwhile. The form used to send all twenty fields: a new Year went along with the old publish date, the server took the year back from the date, and the edit looked saved.
+
+A field is one row of one table: how it is read off the book, how it goes into the patch, which lock covers it and how it is checked. Only what the user typed is checked, so a stored ISBN the form would refuse does not block another edit.
+
 ### Lock vocabulary
 
 `model.LockSpecs`; the single declaration of the fifteen per-field locks. One `LockSpec` per lock carries the three facts that used to be restated in five places — the wire name (a `model.LockField` constant), the `books` `*_locked` column, and the flag on `BookLocks` — so every projection is derived: the sparse DTO map, the toggle endpoint, the repo SELECT / scan / UPDATE block, and the [[Apply match]] writability predicate.
