@@ -183,9 +183,8 @@ included. Tiered by role:
   `extract.go` carries `ExtractBook` — the format-agnostic pass that
   merges processor metadata, cover bytes and the sidecar overlay — plus
   `DispatchFormat`, the slug-keyed twin of `Dispatch`.
-- `sidecar/` — OPF/JSON sidecar reader + writer. ADR-0001
-  (edit-side write-back). Reattach on rescan reads sidecars to
-  preserve user edits.
+- `sidecar/` — OPF/JSON sidecar reader + JSON writer. ADR-0001
+  (edit-side write-back). Read at BookDrop ingest only.
 - `textsplit/` — Sentence-boundary text splitter. Two callers at two
   granularities — the segment planner (`fileproc.ExtractEPUBSegments`)
   splits a chapter into segments at its ~40k-character cap, and the
@@ -197,9 +196,9 @@ included. Tiered by role:
   - `audiotest/` — Shared MPEG frame fixtures for tests in `audio`,
     `tts`, and `task`, kept out of `audio`'s own production surface so
     a fixture builder doesn't become importable production code.
-- `scan/` — Filesystem walker, classifier, differ, reattach,
-  cover-pick. Powers the `library.scan` job (ADR-0003 book-per-folder
-  layout, ADR-0004 scan auto-imports).
+- `scan/` — Differ, reconcile and relocate-by-hash. Powers the
+  `library.scan` job, which detects drift and never ingests
+  (ADR-0018).
 - `ingest/` — `BOOKDROP_PATH` watcher (polling) that stages dropped
   files into `bookdrop_items`.
 - `layout/` — Filename sanitization for written files.
@@ -284,7 +283,7 @@ ui/
 │   │   └── login/pending/          # /login/pending     — awaiting-admin-approval gate
 │   ├── components/                 # See §5.4 for grouping
 │   ├── api/                        # Typed clients per resource (auth, account, books, oidc, …)
-│   ├── hooks/                      # useRoute (route id + search), useLogin, useReadingPosition, …
+│   ├── hooks/                      # useRoute (route id + search), useLogin, useReadingSession, …
 │   ├── lib/                        # routes (paths + search parsers), navigation (guards), cn(), …
 │   ├── telemetry.ts                # Browser OTel setup (NEXT_PUBLIC_OTEL_ENABLED)
 │   └── styles.css                  # Tailwind entry — @theme tokens + shadcn + editorial layer
@@ -420,18 +419,18 @@ manually — they just carry no extracted metadata.
 Edit-side metadata changes do not silently mutate the book file alone.
 The pipeline is symmetric with extraction:
 
-1. **`internal/sidecar/`** writes `<basename>.embookshelf.json`
-   (native, paired filename, lossless) and a Calibre-compatible
-   `metadata.opf` next to the book bytes. The JSON sidecar is the
-   round-trip canonical: `Sidecar = model.EditableMetadata`.
+1. **`internal/sidecar/`** writes `metadata.embookshelf.json` at the
+   root of the book's folder: `Sidecar = model.EditableMetadata`.
+   Calibre's `metadata.opf` and the older paired
+   `<basename>.embookshelf.json` are read and never written.
 2. **`fileproc/*_embed.go`** writes the same fields into the book
    file itself (EPUB OPF + cover, PDF Info dictionary). Embedding is
    best-effort; failures fall back to sidecar-only without rolling
    back the DB write.
-3. **Reattach on rescan** — `internal/scan/reattach.go` reads the
-   sidecar before the differ decides whether a rediscovered file is
-   the same logical book, so user edits survive `library.scan` even
-   if the file was renamed or moved.
+3. **Read back at ingest** — `bookdrop.ingest` lays the sidecar over
+   what it extracted, and Approve carries every field of it onto the
+   book, so a book folder dropped into BookDrop keeps its edits. For a
+   file directly in the drop root only the paired sidecar counts.
 
 Field-level locks (`book_metadata_locks`, migrations `000020`)
 prevent enrichment from overwriting fields the user has explicitly
@@ -475,10 +474,10 @@ exists.
   approve, when the instance setting is on. Its failure never fails
   the import.
 - `library.scan` — walks a Library through `storage.Storage` and
-  reconciles the `files` rows against what it finds: new files are
-  recorded, a file that no longer walks is flagged missing, and one
-  that moved is relocated by content hash rather than becoming a
-  missing row plus a new one. It never ingests — that is ADR-0018,
+  reconciles the `files` rows against what it finds: a file that no
+  longer walks is flagged missing, unless a new file has its content
+  hash, in which case it was renamed and its row and its book follow
+  it (`FileRepo.Move`). Other new files are ignored. It never ingests — that is ADR-0018,
   and it is why there is no import job downstream of it. A local
   Library walks from its root and the found paths are relativized; an
   object-store Library walks the Backend, which is already rooted at
@@ -652,9 +651,11 @@ capability return `ErrUnsupportedOption`.
 **Folder rename.** Both backends move a book's folder through
 `Storage.MovePrefix`, which relocates the bytes and reports back what
 it wrote and what it left behind; the caller
-(`service.MetadataWriter`) owns the transaction and therefore the
-compensation. Local renames the directory atomically and has nothing
-to report. On S3 (ADR-0005) it is `Copy` + deferred `Delete`: the
+(`service.FolderRenamer`) owns the compensation, and
+`repo.FileRepo.Move` is the one transaction: files rows, the book's
+folder and path, its Markdown rendition and the orphans. Local renames
+the directory atomically, has nothing to report, and is renamed back
+if the transaction is refused. On S3 (ADR-0005) it is `Copy` + deferred `Delete`: the
 adapter never unlinks a source, so already-issued presigned URLs stay
 valid. The old keys land in
 `pending_orphans` (migration `000032`) with `eligible_at = now() +
@@ -1050,8 +1051,9 @@ users ──┬── sessions (id, expires_at, user_agent, last_used_at)
 
 Other tables, grouped by role:
 
-- **Ingest.** `bookdrop_items` (state machine: discovered → extracting
-  → ready → approved/rejected), `pending_orphans` (S3 rename grace
+- **Ingest.** `bookdrop_items` (state machine: discovered → processing
+  → ready/failed → imported/rejected; the moves are
+  `model.BookDropTransition`), `pending_orphans` (S3 rename grace
   buffer, ADR-0005).
 - **Reading.** `annotations` (highlights, notes, bookmarks),
   `reading_sessions` (time-spent rollups for `/stats/reading`).
@@ -1576,7 +1578,7 @@ Settings UI, not via env.
 | **ISBN priority chain over fan-out merge (ADR-0011)** | Free-text search merges every provider so the user picks; ISBN is canonical so the first authoritative answer wins. Ordered chain (Hardcover → Google → OpenLibrary → Amazon → Goodreads/DDG) stops on first non-empty match. |
 | **Auto-enrich empty-only on first ingest (ADR-0012)** | Books that arrive with nothing but a filename get the top match auto-applied so the library doesn't fill up with `untitled-2024.epub`. Rows with any existing metadata go through the user-confirmation flow because we can't tell which fields they care about. |
 | **Provider fan-out with graceful degrade (ADR-0013)** | A flaky provider should not poison the merged result. `errgroup` with no shared cancellation; failures are logged + surfaced as `provider-error` SSE frames; peers complete normally. |
-| **Edit-side metadata write-back via sidecars + in-file embed (ADR-0001)** | Every metadata edit lands in three places: DB, JSON sidecar (canonical lossless round-trip), and the file itself when the format supports it. Reattach on rescan reads the sidecar so user edits survive `library.scan` even after a rename. |
+| **Edit-side metadata write-back via sidecars + in-file embed (ADR-0001)** | Every metadata edit lands in three places: DB, JSON sidecar (canonical lossless round-trip), and the file itself when the format supports it. BookDrop ingest reads the sidecar back, so a book folder that is imported again keeps its edits. |
 | **`user_identities` table for multi-provider OIDC (ADR-0007)** | One user, many linked IdPs. Replaces a single `oidc_subject`/`oidc_issuer` pair on `users`. Account UI gates unlink with a lockout guard so the user can't strand themselves without a credential. |
 | **Cover SHA-256 dedup** | `books.cover_hash` indexes content. Multiple books pointing at the same artwork — common after enrichment fan-out — share one blob in `coverstore` instead of duplicating bytes per-row. |
 | **Format-specific processors** | Strategy pattern allows adding new formats without modifying existing code. |

@@ -70,6 +70,8 @@ Per-rename flow on S3:
    INSERT INTO pending_orphans (library_id, key, eligible_at, reason, book_id)
    VALUES ... -- one row per old enumerated key
    ```
+   *Amended (2026-12-26).* The transaction is `repo.FileRepo.Move`, which every mover now shares. It also moves the Markdown rendition's location, which has no `files` row (ADR-0033 §4) and used to be left on a key the sweeper then deleted.
+
    Atomic visibility: sweeper either sees all old or all new. The DB is the canonical point of truth on S3 — there is no filesystem anchor.
 
 6. **Phase-3: deletes happen later, not here.** No inline delete. The sweeper handles all source-key deletes after the grace window. Drops the failure mode where the rename error-path has to clean up after itself.
