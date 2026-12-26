@@ -1,22 +1,16 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import Link from "next/link"
 import type { ReactNode } from "react"
 
-import type { LockField } from "@/api/books"
-import type { FormState } from "@/lib/book-form"
+import type { BookDetail, LockField } from "@/api/books"
+import type { BookDraft, BookForm, FormField } from "@/lib/book-form"
 import { bookQuery, bookQueryKey, patchBook } from "@/api/books"
 import { useApiMutation } from "@/api/mutation"
 import { useApiQuery } from "@/api/query"
-import {
-  blankForm,
-  bookToForm,
-  dirtyFieldCount,
-  formToPatch,
-} from "@/lib/book-form"
-import { validateField } from "@/lib/metadata-validators"
+import { bookChanges, bookForm, lockOf } from "@/lib/book-form"
 import { Icon } from "@/components/Icon"
 import { Notice } from "@/components/Notice"
 import { ChipEditor } from "@/components/metadata/ChipEditor"
@@ -35,10 +29,15 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { useAppRouter, useNavigationGuard } from "@/lib/navigation"
 import { paths } from "@/lib/routes"
+import { cn } from "@/lib/utils"
 import { useRouteId } from "@/hooks/useRoute"
 
 const AGE_RATINGS = ["All ages", "8+", "12+", "16+", "18+"] as const
 const CONTENT_RATINGS = ["G", "PG", "PG-13", "R", "NC-17"] as const
+
+type TextField = {
+  [K in FormField]: string extends BookForm[K] ? K : never
+}[FormField]
 
 const TAG_SUGGESTIONS = [
   "Fiction",
@@ -53,42 +52,41 @@ const TAG_SUGGESTIONS = [
 
 export default function MetadataEditor() {
   const id = useRouteId()
+  const book = useApiQuery(bookQuery(id))
+
+  if (book.isLoading) {
+    return <EditPageSkeleton />
+  }
+  // Not on isError: a refetch that fails still leaves the book, and taking
+  // the editor away would take the draft with it.
+  if (!book.data) {
+    return (
+      <div className="p-10">
+        <p className="t-small">Book not found.</p>
+      </div>
+    )
+  }
+  // Keyed: a draft is one book's, and does not carry over.
+  return <Editor key={book.data.id} book={book.data} />
+}
+
+function Editor({ book: b }: { book: BookDetail }) {
+  const id = b.id
   const router = useAppRouter()
   const queryClient = useQueryClient()
 
-  const book = useApiQuery(bookQuery(id))
-
-  const [form, setForm] = useState<FormState>(blankForm())
-  const baselineRef = useRef<FormState>(blankForm())
-  const [errors, setErrors] = useState<
-    Partial<Record<keyof FormState, string>>
-  >({})
-  const [hydrated, setHydrated] = useState(false)
+  const [draft, setDraft] = useState<BookDraft>({})
+  // The fields whose error is on show: the ones left with one, and all of
+  // them once a save was refused. Typing in a field hides its own.
+  const [judged, setJudged] = useState<Partial<Record<FormField, boolean>>>({})
   // Set during save's onSuccess so the route blocker doesn't fire on
   // the redirect — the closure captures the pre-render dirty state and
   // would prompt confirm() before the form re-renders clean.
   const savingRef = useRef(false)
 
-  // Sync form once when the book loads. Subsequent refetches don't
-  // overwrite in-flight edits. This is a prop→state sync, not a
-  // cascading render — the intended use of setState-in-effect.
-  useEffect(() => {
-    if (book.data && !hydrated) {
-      const seeded = bookToForm(book.data)
-      // Deliberate: setState inside an effect, syncing React state from an
-      // external source.
-      setForm(seeded)
-      baselineRef.current = seeded
-      setHydrated(true)
-    }
-  }, [book.data, hydrated])
-
-  const dirtyCount = useMemo(
-    // Deliberate ref access.
-    () => dirtyFieldCount(form, baselineRef.current),
-    [form]
-  )
-  const isDirty = dirtyCount > 0
+  const form = bookForm(b, draft)
+  const changes = bookChanges(b, draft)
+  const isDirty = changes.count > 0
 
   // beforeUnload guard for tab close / hard refresh. The navigation
   // guard below handles in-app navigation.
@@ -104,8 +102,8 @@ export default function MetadataEditor() {
 
   // Surfaces a confirm() before the route changes when the form is
   // dirty. The savingRef bypass lets the post-save navigation proceed
-  // without prompting; setForm/baseline updates won't have flushed by the
-  // time it fires, so a plain isDirty check still reads dirty.
+  // without prompting; the cleared draft won't have flushed by the time it
+  // fires, so a plain isDirty check still reads dirty.
   useNavigationGuard(() => {
     if (savingRef.current) return false
     if (!isDirty) return false
@@ -120,55 +118,57 @@ export default function MetadataEditor() {
     reportErrors: "inline",
     onSuccess: (updated) => {
       queryClient.setQueryData(bookQueryKey(id), updated)
-      baselineRef.current = bookToForm(updated)
-      setForm(bookToForm(updated))
+      setDraft({})
       savingRef.current = true
       router.push(paths.book(id))
     },
   })
 
-  const set = <TKey extends keyof FormState>(k: TKey, v: FormState[TKey]) => {
-    setForm((f) => ({ ...f, [k]: v }))
-    // Clear any stale validation error so the red message disappears as
-    // soon as the user starts correcting the value (re-validation
-    // still runs on blur).
-    if (errors[k]) setErrors((e) => ({ ...e, [k]: undefined }))
-  }
-
-  const onBlurValidate = (k: keyof FormState) => () => {
-    const value = form[k]
-    if (typeof value !== "string") return
-    const err = validateField(k, value)
-    setErrors((e) => ({ ...e, [k]: err ?? undefined }))
-  }
-
-  const validateAll = (): boolean => {
-    const next: Partial<Record<keyof FormState, string>> = {}
-    for (const k of ["isbn13", "isbn10", "year", "pages"] as const) {
-      const err = validateField(k, form[k])
-      if (err) next[k] = err
-    }
-    setErrors(next)
-    return Object.keys(next).length === 0
+  const set = <K extends FormField>(k: K, v: BookForm[K]) => {
+    setDraft((d) => ({ ...d, [k]: v }))
+    setJudged((j) => ({ ...j, [k]: false }))
   }
 
   const onSave = () => {
-    if (!validateAll()) return
-    saveMut.mutate({ id, patch: formToPatch(form) })
+    const refused = Object.keys(changes.errors) as Array<FormField>
+    if (refused.length > 0) {
+      setJudged(Object.fromEntries(refused.map((k) => [k, true])))
+      return
+    }
+    saveMut.mutate({ id, patch: changes.patch })
   }
 
-  if (book.isLoading) {
-    return <EditPageSkeleton />
-  }
-  if (book.isError || !book.data) {
-    return (
-      <div className="p-10">
-        <p className="t-small">Book not found.</p>
-      </div>
-    )
+  const locked = (k: FormField) => {
+    const lock = lockOf(k)
+    return !!lock && !!b.locks?.[lock]
   }
 
-  const b = book.data
+  /** The row around a field: its error, and the lock that covers it. */
+  const row = (k: FormField) => {
+    const lock = lockOf(k)
+    return {
+      error: judged[k] ? changes.errors[k] : undefined,
+      lock: lock && { bookId: id, field: lock, locked: locked(k) },
+    }
+  }
+
+  /** A text input bound to a field. */
+  const input = (k: TextField, className?: string) => ({
+    value: form[k],
+    onChange: (e: { target: { value: string } }) => set(k, e.target.value),
+    onBlur: () => setJudged((j) => ({ ...j, [k]: true })),
+    "aria-invalid": !!row(k).error,
+    disabled: locked(k),
+    className: cn(className, locked(k) && "opacity-60"),
+  })
+
+  /** A chip list bound to a field. */
+  const chips = (k: "genres" | "moods" | "tags") => ({
+    value: form[k],
+    onChange: (v: Array<string>) => set(k, v),
+    disabled: locked(k),
+  })
+
   const error = saveMut.error
 
   return (
@@ -224,278 +224,91 @@ export default function MetadataEditor() {
 
           <div className="max-w-[640px] min-w-0">
             <FormSection title="Title & author">
-              <FieldRow
-                label="Title"
-                error={errors.title}
-                lock={{
-                  bookId: b.id,
-                  field: "title",
-                  locked: !!b.locks?.title,
-                }}
-              >
-                <Input
-                  value={form.title}
-                  onChange={(e) => set("title", e.target.value)}
-                  disabled={!!b.locks?.title}
-                  className={b.locks?.title ? "opacity-60" : ""}
-                />
+              <FieldRow label="Title" {...row("title")}>
+                <Input {...input("title")} />
               </FieldRow>
-              <FieldRow
-                label="Subtitle"
-                lock={{
-                  bookId: b.id,
-                  field: "subtitle",
-                  locked: !!b.locks?.subtitle,
-                }}
-              >
-                <Input
-                  value={form.subtitle}
-                  onChange={(e) => set("subtitle", e.target.value)}
-                  placeholder="—"
-                  disabled={!!b.locks?.subtitle}
-                  className={b.locks?.subtitle ? "opacity-60" : ""}
-                />
+              <FieldRow label="Subtitle" {...row("subtitle")}>
+                <Input placeholder="—" {...input("subtitle")} />
               </FieldRow>
-              <FieldRow
-                label="Author"
-                lock={{
-                  bookId: b.id,
-                  field: "author",
-                  locked: !!b.locks?.author,
-                }}
-              >
-                <Input
-                  value={form.author}
-                  onChange={(e) => set("author", e.target.value)}
-                  disabled={!!b.locks?.author}
-                  className={b.locks?.author ? "opacity-60" : ""}
-                />
+              <FieldRow label="Author" {...row("author")}>
+                <Input {...input("author")} />
               </FieldRow>
             </FormSection>
 
             <FormSection title="Description">
-              <FieldRow
-                label="Description"
-                lock={{
-                  bookId: b.id,
-                  field: "description",
-                  locked: !!b.locks?.description,
-                }}
-              >
+              <FieldRow label="Description" {...row("description")}>
                 <Textarea
                   rows={8}
-                  value={form.description}
-                  onChange={(e) => set("description", e.target.value)}
-                  disabled={!!b.locks?.description}
-                  className={
-                    "min-h-[220px] resize-y font-serif text-[15px] leading-relaxed " +
-                    (b.locks?.description ? "opacity-60" : "")
-                  }
+                  {...input(
+                    "description",
+                    "min-h-[220px] resize-y font-serif text-[15px] leading-relaxed"
+                  )}
                 />
               </FieldRow>
             </FormSection>
 
             <FormSection title="Publication">
-              <FieldRow
-                label="Publisher"
-                lock={{
-                  bookId: b.id,
-                  field: "publisher",
-                  locked: !!b.locks?.publisher,
-                }}
-              >
-                <Input
-                  value={form.publisher}
-                  onChange={(e) => set("publisher", e.target.value)}
-                  disabled={!!b.locks?.publisher}
-                  className={b.locks?.publisher ? "opacity-60" : ""}
-                />
+              <FieldRow label="Publisher" {...row("publisher")}>
+                <Input {...input("publisher")} />
               </FieldRow>
               <div className="grid gap-4 md:grid-cols-2">
-                <FieldRow
-                  label="Publish date"
-                  lock={{
-                    bookId: b.id,
-                    field: "publishDate",
-                    locked: !!b.locks?.publishDate,
-                  }}
-                >
-                  <Input
-                    type="date"
-                    value={form.publishDate}
-                    onChange={(e) => set("publishDate", e.target.value)}
-                    disabled={!!b.locks?.publishDate}
-                    className={b.locks?.publishDate ? "opacity-60" : ""}
-                  />
+                <FieldRow label="Publish date" {...row("publishDate")}>
+                  <Input type="date" {...input("publishDate")} />
                 </FieldRow>
-                <FieldRow label="Year" error={errors.year}>
-                  <Input
-                    inputMode="numeric"
-                    value={form.year}
-                    onChange={(e) => set("year", e.target.value)}
-                    onBlur={onBlurValidate("year")}
-                    aria-invalid={!!errors.year}
-                  />
+                <FieldRow label="Year" {...row("year")}>
+                  <Input inputMode="numeric" {...input("year")} />
                 </FieldRow>
-                <FieldRow
-                  label="Language"
-                  lock={{
-                    bookId: b.id,
-                    field: "language",
-                    locked: !!b.locks?.language,
-                  }}
-                >
-                  <Input
-                    value={form.language}
-                    onChange={(e) => set("language", e.target.value)}
-                    placeholder="en"
-                    className={
-                      `mono ${b.locks?.language ? "opacity-60" : ""}`
-                    }
-                    disabled={!!b.locks?.language}
-                  />
+                <FieldRow label="Language" {...row("language")}>
+                  <Input placeholder="en" {...input("language", "mono")} />
                 </FieldRow>
-                <FieldRow
-                  label="Pages"
-                  error={errors.pages}
-                  lock={{
-                    bookId: b.id,
-                    field: "pages",
-                    locked: !!b.locks?.pages,
-                  }}
-                >
-                  <Input
-                    inputMode="numeric"
-                    value={form.pages}
-                    onChange={(e) => set("pages", e.target.value)}
-                    onBlur={onBlurValidate("pages")}
-                    placeholder="—"
-                    aria-invalid={!!errors.pages}
-                    disabled={!!b.locks?.pages}
-                    className={b.locks?.pages ? "opacity-60" : ""}
-                  />
+                <FieldRow label="Pages" {...row("pages")}>
+                  <Input inputMode="numeric" placeholder="—" {...input("pages")} />
                 </FieldRow>
               </div>
             </FormSection>
 
             <FormSection title="Identifiers">
               <div className="grid gap-4 md:grid-cols-2">
-                <FieldRow
-                  label="ISBN-13"
-                  error={errors.isbn13}
-                  lock={{
-                    bookId: b.id,
-                    field: "isbn",
-                    locked: !!b.locks?.isbn,
-                  }}
-                >
-                  <Input
-                    value={form.isbn13}
-                    onChange={(e) => set("isbn13", e.target.value)}
-                    onBlur={onBlurValidate("isbn13")}
-                    aria-invalid={!!errors.isbn13}
-                    disabled={!!b.locks?.isbn}
-                    className={`mono ${b.locks?.isbn ? "opacity-60" : ""}`}
-                  />
+                <FieldRow label="ISBN-13" {...row("isbn13")}>
+                  <Input {...input("isbn13", "mono")} />
                 </FieldRow>
-                <FieldRow
-                  label="ISBN-10"
-                  error={errors.isbn10}
-                  lock={{
-                    bookId: b.id,
-                    field: "isbn10",
-                    locked: !!b.locks?.isbn10,
-                  }}
-                >
-                  <Input
-                    value={form.isbn10}
-                    onChange={(e) => set("isbn10", e.target.value)}
-                    onBlur={onBlurValidate("isbn10")}
-                    aria-invalid={!!errors.isbn10}
-                    disabled={!!b.locks?.isbn10}
-                    className={`mono ${b.locks?.isbn10 ? "opacity-60" : ""}`}
-                  />
+                <FieldRow label="ISBN-10" {...row("isbn10")}>
+                  <Input {...input("isbn10", "mono")} />
                 </FieldRow>
               </div>
             </FormSection>
 
             <FormSection title="Series">
               <div className="grid grid-cols-1 gap-4 md:grid-cols-[2fr_1fr_1fr]">
-                <FieldRow
-                  label="Series name"
-                  lock={{
-                    bookId: b.id,
-                    field: "series",
-                    locked: !!b.locks?.series,
-                  }}
-                >
-                  <Input
-                    value={form.series}
-                    onChange={(e) => set("series", e.target.value)}
-                    placeholder="—"
-                    disabled={!!b.locks?.series}
-                    className={b.locks?.series ? "opacity-60" : ""}
-                  />
+                <FieldRow label="Series name" {...row("series")}>
+                  <Input placeholder="—" {...input("series")} />
                 </FieldRow>
-                <FieldRow label="Book #">
-                  <Input
-                    inputMode="numeric"
-                    value={form.seriesNum}
-                    onChange={(e) => set("seriesNum", e.target.value)}
-                    placeholder="—"
-                  />
+                <FieldRow label="Book #" {...row("seriesNum")}>
+                  <Input inputMode="numeric" placeholder="—" {...input("seriesNum")} />
                 </FieldRow>
-                <FieldRow label="Total">
-                  <Input
-                    inputMode="numeric"
-                    value={form.seriesTotal}
-                    onChange={(e) => set("seriesTotal", e.target.value)}
-                    placeholder="—"
-                  />
+                <FieldRow label="Total" {...row("seriesTotal")}>
+                  <Input inputMode="numeric" placeholder="—" {...input("seriesTotal")} />
                 </FieldRow>
               </div>
             </FormSection>
 
             <FormSection title="Categories & tags">
-              <FieldRow
-                label="Genres"
-                lock={{
-                  bookId: b.id,
-                  field: "genres",
-                  locked: !!b.locks?.genres,
-                }}
-              >
+              <FieldRow label="Genres" {...row("genres")}>
                 <ChipEditor
-                  value={form.genres}
-                  onChange={(v) => set("genres", v)}
+                  {...chips("genres")}
                   placeholder="Add a genre and press Enter"
-                  disabled={!!b.locks?.genres}
                 />
               </FieldRow>
-              <FieldRow
-                label="Moods"
-                lock={{
-                  bookId: b.id,
-                  field: "moods",
-                  locked: !!b.locks?.moods,
-                }}
-              >
+              <FieldRow label="Moods" {...row("moods")}>
                 <ChipEditor
-                  value={form.moods}
-                  onChange={(v) => set("moods", v)}
+                  {...chips("moods")}
                   placeholder="Hopeful, reflective…"
-                  disabled={!!b.locks?.moods}
                 />
               </FieldRow>
-              <FieldRow
-                label="Tags"
-                lock={{ bookId: b.id, field: "tags", locked: !!b.locks?.tags }}
-              >
+              <FieldRow label="Tags" {...row("tags")}>
                 <ChipEditor
-                  value={form.tags}
-                  onChange={(v) => set("tags", v)}
+                  {...chips("tags")}
                   placeholder="Add a tag and press Enter"
-                  disabled={!!b.locks?.tags}
                   suggestions={TAG_SUGGESTIONS}
                 />
               </FieldRow>
@@ -551,7 +364,7 @@ export default function MetadataEditor() {
                     onValueChange={(v) =>
                       set(
                         "publicReviews",
-                        (v === "__none" ? "" : v) as FormState["publicReviews"]
+                        (v === "__none" ? "" : v) as BookForm["publicReviews"]
                       )
                     }
                   >
@@ -586,7 +399,7 @@ export default function MetadataEditor() {
             />
             <span className="t-small">
               {isDirty
-                ? `${dirtyCount} unsaved change${dirtyCount === 1 ? "" : "s"}`
+                ? `${changes.count} unsaved change${changes.count === 1 ? "" : "s"}`
                 : "No changes"}
             </span>
           </div>
@@ -597,8 +410,8 @@ export default function MetadataEditor() {
             size="sm"
             disabled={!isDirty || saveMut.isPending}
             onClick={() => {
-              setForm(baselineRef.current)
-              setErrors({})
+              setDraft({})
+              setJudged({})
             }}
           >
             Discard

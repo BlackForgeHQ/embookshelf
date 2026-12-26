@@ -1,132 +1,144 @@
-// ui/src/lib/book-form.ts
-import type { BookDetail, BookPatch } from "@/api/books"
+import type { BookDetail, BookPatch, LockField } from "@/api/books"
+import {
+  validateIsbn10,
+  validateIsbn13,
+  validatePages,
+  validateYear,
+} from "@/lib/metadata-validators"
 
-// FormState mirrors the editor inputs as strings (native form shape);
-// numeric fields parse back to numbers in formToPatch. publicReviews is
-// tri-state — '' means "No Value" (null), 'yes' / 'no' map to true/false.
-export type FormState = {
-  title: string
-  subtitle: string
-  author: string
-  description: string
-  year: string
-  publishDate: string
-  language: string
-  publisher: string
-  isbn13: string
-  isbn10: string
-  series: string
-  seriesNum: string
-  seriesTotal: string
-  genres: Array<string>
-  moods: Array<string>
-  tags: Array<string>
-  ageRating: string
-  contentRating: string
-  pages: string
-  publicReviews: "" | "yes" | "no"
+// The metadata edit as a draft: what the user typed, over the book as it
+// stands. A field nobody touched is not in the draft, so it is not sent,
+// and it keeps following the book when a refetch brings a newer one.
+//
+// The form used to send all twenty fields with every save. That undid
+// whatever auto-enrich or another tab had changed since it was opened, and
+// it undid some of its own edits: the server takes the year from a publish
+// date, so a new year lost to the old date that went along with it.
+
+/** One editable field: how it leaves the book, and how it goes back. */
+type Field<T> = {
+  read: (b: BookDetail) => T
+  write: (v: T) => BookPatch
+  /** The lock that covers it, where the lock vocabulary has one. */
+  lock?: LockField
+  validate?: (v: T) => string | null
 }
 
-export function blankForm(): FormState {
-  return {
-    title: "",
-    subtitle: "",
-    author: "",
-    description: "",
-    year: "",
-    publishDate: "",
-    language: "",
-    publisher: "",
-    isbn13: "",
-    isbn10: "",
-    series: "",
-    seriesNum: "",
-    seriesTotal: "",
-    genres: [],
-    moods: [],
-    tags: [],
-    ageRating: "",
-    contentRating: "",
-    pages: "",
-    publicReviews: "",
-  }
+type KeysOf<T> = {
+  [K in keyof BookPatch]-?: NonNullable<BookPatch[K]> extends T ? K : never
+}[keyof BookPatch] &
+  keyof BookDetail
+
+type FieldOptions<T> = Pick<Field<T>, "lock" | "validate">
+
+const text = (
+  key: KeysOf<string>,
+  { trim = true, ...options }: FieldOptions<string> & { trim?: boolean } = {}
+): Field<string> => ({
+  read: (b) => b[key] ?? "",
+  write: (v) => ({ [key]: trim ? v.trim() : v }),
+  ...options,
+})
+
+/** Zero is how the book says a number is not set. */
+const number = (
+  key: KeysOf<number>,
+  options: FieldOptions<string> = {}
+): Field<string> => ({
+  read: (b) => (b[key] ? String(b[key]) : ""),
+  write: (v) => ({ [key]: Number.parseInt(v, 10) || 0 }),
+  ...options,
+})
+
+const list = (
+  key: KeysOf<Array<string>>,
+  options: FieldOptions<Array<string>>
+): Field<Array<string>> => ({
+  read: (b) => b[key],
+  write: (v) => ({ [key]: v }),
+  ...options,
+})
+
+/** Tri-state: "" is "No value", which the patch spells as a clear. */
+const publicReviews: Field<"" | "yes" | "no"> = {
+  read: (b) =>
+    b.publicReviews === true ? "yes" : b.publicReviews === false ? "no" : "",
+  write: (v) =>
+    v === "" ? { publicReviewsClear: true } : { publicReviews: v === "yes" },
 }
 
-export function bookToForm(b: BookDetail): FormState {
-  const pr = b.publicReviews
-  return {
-    title: b.title,
-    subtitle: b.subtitle ?? "",
-    author: b.author,
-    description: b.description ?? "",
-    year: b.year ? String(b.year) : "",
-    publishDate: b.publishDate ?? "",
-    language: b.language ?? "",
-    publisher: b.publisher ?? "",
-    isbn13: b.isbn ?? "",
-    isbn10: b.isbn10 ?? "",
-    series: b.series ?? "",
-    seriesNum: b.seriesNum ? String(b.seriesNum) : "",
-    seriesTotal: b.seriesTotal ? String(b.seriesTotal) : "",
-    genres: [...b.genres],
-    moods: [...b.moods],
-    tags: [...b.tags],
-    ageRating: b.ageRating ?? "",
-    contentRating: b.contentRating ?? "",
-    pages: b.pages ? String(b.pages) : "",
-    publicReviews: pr === true ? "yes" : pr === false ? "no" : "",
-  }
+const FIELDS = {
+  title: text("title", { lock: "title" }),
+  subtitle: text("subtitle", { lock: "subtitle" }),
+  author: text("author", { lock: "author" }),
+  description: text("description", { lock: "description", trim: false }),
+  year: number("year", { validate: validateYear }),
+  publishDate: text("publishDate", { lock: "publishDate" }),
+  language: text("language", { lock: "language" }),
+  publisher: text("publisher", { lock: "publisher" }),
+  isbn13: text("isbn", { lock: "isbn", validate: validateIsbn13 }),
+  isbn10: text("isbn10", { lock: "isbn10", validate: validateIsbn10 }),
+  series: text("series", { lock: "series" }),
+  seriesNum: number("seriesNum"),
+  seriesTotal: number("seriesTotal"),
+  genres: list("genres", { lock: "genres" }),
+  moods: list("moods", { lock: "moods" }),
+  tags: list("tags", { lock: "tags" }),
+  ageRating: text("ageRating"),
+  contentRating: text("contentRating"),
+  pages: number("pages", { lock: "pages", validate: validatePages }),
+  publicReviews,
 }
 
-export function formToPatch(form: FormState): BookPatch {
-  const patch: BookPatch = {
-    title: form.title.trim(),
-    subtitle: form.subtitle.trim(),
-    author: form.author.trim(),
-    description: form.description,
-    language: form.language.trim(),
-    publisher: form.publisher.trim(),
-    isbn: form.isbn13.trim(),
-    isbn10: form.isbn10.trim(),
-    series: form.series.trim(),
-    ageRating: form.ageRating.trim(),
-    contentRating: form.contentRating.trim(),
-    publishDate: form.publishDate.trim(),
-  }
-  const year = Number.parseInt(form.year, 10)
-  patch.year = Number.isFinite(year) ? year : 0
-  const seriesNum = Number.parseInt(form.seriesNum, 10)
-  patch.seriesNum = Number.isFinite(seriesNum) ? seriesNum : 0
-  const seriesTotal = Number.parseInt(form.seriesTotal, 10)
-  patch.seriesTotal = Number.isFinite(seriesTotal) ? seriesTotal : 0
-  const pages = Number.parseInt(form.pages, 10)
-  patch.pages = Number.isFinite(pages) ? pages : 0
-  patch.genres = form.genres
-  patch.moods = form.moods
-  patch.tags = form.tags
-  if (form.publicReviews === "yes") {
-    patch.publicReviews = true
-  } else if (form.publicReviews === "no") {
-    patch.publicReviews = false
-  } else {
-    patch.publicReviewsClear = true
-  }
-  return patch
+export type FormField = keyof typeof FIELDS
+
+/** What the inputs hold: strings, lists of chips, and one tri-state. */
+export type BookForm = {
+  [K in FormField]: ReturnType<(typeof FIELDS)[K]["read"]>
 }
 
-// dirtyFieldCount counts which top-level FormState keys differ from the
-// reference baseline. Arrays compare by joined-string identity (case- and
-// order-sensitive — order represents the user's preferred display order).
-export function dirtyFieldCount(form: FormState, baseline: FormState): number {
-  let n = 0
-  for (const k of Object.keys(form) as Array<keyof FormState>) {
-    const a = form[k]
-    const b = baseline[k]
-    if (Array.isArray(a) && Array.isArray(b)) {
-      if (a.length !== b.length || a.some((v, i) => v !== b[i])) n++
-    } else if (a !== b) {
-      n++
-    }
-  }
-  return n
+/** The fields the user has touched, as they left them. */
+export type BookDraft = Partial<BookForm>
+
+const fields: { [K in FormField]: Field<BookForm[K]> } = FIELDS
+const names = Object.keys(FIELDS) as Array<FormField>
+
+/** The book with the draft over it: what the form shows. */
+export function bookForm(book: BookDetail, draft: BookDraft): BookForm {
+  const stored = Object.fromEntries(names.map((k) => [k, fields[k].read(book)]))
+  return { ...(stored as BookForm), ...draft }
 }
+
+const same = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b)
+
+export type BookChanges = {
+  /** Only what differs from the book. */
+  patch: BookPatch
+  count: number
+  /** Why an edited field cannot be saved. A stored value is not judged. */
+  errors: Partial<Record<FormField, string>>
+}
+
+/** What saving the draft would do to the book. */
+export function bookChanges(book: BookDetail, draft: BookDraft): BookChanges {
+  const out: BookChanges = { patch: {}, count: 0, errors: {} }
+  const collect = <K extends FormField>(k: K) => {
+    const { read, write, validate } = fields[k]
+    const value = draft[k] as BookForm[K] | undefined
+    const stored = read(book)
+    if (value === undefined || same(value, stored)) return
+    const error = validate?.(value)
+    if (error) out.errors[k] = error
+    // Compared as sent, so a stray space is not a change.
+    const patch = write(value)
+    if (same(patch, write(stored))) return
+    Object.assign(out.patch, patch)
+    out.count++
+  }
+  names.forEach(collect)
+  return out
+}
+
+/** The lock that covers a field, if one does. */
+export const lockOf = (k: FormField): LockField | undefined => fields[k].lock

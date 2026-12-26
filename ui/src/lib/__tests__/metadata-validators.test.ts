@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
 import {
-  validateField,
   validateIsbn10,
   validateIsbn13,
   validatePages,
@@ -67,17 +66,5 @@ describe("validatePages", () => {
     expect(validatePages("0")).toMatch(/positive/i)
     expect(validatePages("-5")).toMatch(/positive/i)
     expect(validatePages("3.5")).toMatch(/integer/i)
-  })
-})
-
-describe("validateField dispatcher", () => {
-  it("dispatches by field name", () => {
-    expect(validateField("isbn13", "9780132350884")).toBeNull()
-    expect(validateField("isbn13", "abc")).not.toBeNull()
-    expect(validateField("year", "1984")).toBeNull()
-    expect(validateField("pages", "abc")).not.toBeNull()
-  })
-  it("returns null for unknown fields (no validation)", () => {
-    expect(validateField("title", "anything")).toBeNull()
   })
 })
