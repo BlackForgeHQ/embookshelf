@@ -126,12 +126,11 @@ func TestBookMarkdownGetCarriesThePageRecord(t *testing.T) {
 
 // --- guide pre-flight over renditions (ADR-0033, #288) -------------------
 
-// TestBookGuideGenerateSurfacesConversionStateAtTheButton — a PDF whose
-// conversion already failed, or whose converter is off, is refused at
-// enqueue time with the same words the rendition row holds. The guide
-// UI shows the server message raw, so the verbatim string is the
-// feature.
-func TestBookGuideGenerateSurfacesConversionStateAtTheButton(t *testing.T) {
+// TestBookGuideGenerateNeedsTheConverterForAPDF — a PDF whose converter
+// is off is refused at enqueue time, in the converter's own words; the
+// guide UI shows the server message raw. What the click does about the
+// rendition itself is TestRenditionGenerateStartsTheConversionItWaitsFor.
+func TestBookGuideGenerateNeedsTheConverterForAPDF(t *testing.T) {
 	guideOn := func(f *fakeAppSettings) *fakeAppSettings {
 		f.guide = repo.ReadingGuideConfig{Enabled: true, BaseURL: "https://llm/v1", Model: "m"}
 		return f
@@ -151,29 +150,6 @@ func TestBookGuideGenerateSurfacesConversionStateAtTheButton(t *testing.T) {
 			t.Fatalf("status = %d, want 503 (body %s)", rec.Code, rec.Body.String())
 		}
 		if !strings.Contains(rec.Body.String(), "converter extension is not configured") {
-			t.Fatalf("body = %s", rec.Body.String())
-		}
-	})
-
-	t.Run("conversion failed, verbatim", func(t *testing.T) {
-		h := &Handler{
-			guides: &fakeReadingGuideStore{missing: true},
-			renditions: &fakeRenditions{row: model.MarkdownRendition{
-				State: model.RenditionFailed,
-				Error: "PDF has no extractable text (Scanned, 1 pages): OCR is required",
-			}},
-			appSettings: guideOn(&fakeAppSettings{
-				converter: repo.ConverterConfig{Enabled: true, BaseURL: "http://c"},
-			}),
-			queue: &captureQueue{},
-		}
-		c, rec := settingsCtx(t, http.MethodPost, "/api/v1/books/b1/guide", "")
-		h.BookGuideGenerate(c, pdfScope())
-
-		if httpStatus(c, rec) != http.StatusBadGateway {
-			t.Fatalf("status = %d, want 502 (body %s)", rec.Code, rec.Body.String())
-		}
-		if !strings.Contains(rec.Body.String(), "OCR is required") {
 			t.Fatalf("body = %s", rec.Body.String())
 		}
 	})

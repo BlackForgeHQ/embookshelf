@@ -90,14 +90,17 @@ export function ReadingGuidePanel({
   const g = guide.data
 
   const mdView = artifactView(markdown.data)
+  // Verbatim, per the loud-failure rule: the worker's words are the thing
+  // the admin has to act on.
+  const conversionFailed = mdView.failed && (
+    <p className="t-small" style={{ color: "var(--color-accent-ink)" }}>
+      Book text conversion failed: {mdView.error ?? "no further detail"}
+    </p>
+  )
   if (!g && convertible && mdView.failed) {
-    // Verbatim, per the loud-failure rule: the worker's words are the
-    // thing the admin has to act on.
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: 640 }}>
-        <p className="t-small" style={{ color: "var(--color-accent-ink)" }}>
-          Book text conversion failed: {mdView.error ?? "no further detail"}
-        </p>
+        {conversionFailed}
         {viewer.isAdmin && (
           <div>
             <Button
@@ -217,6 +220,9 @@ export function ReadingGuidePanel({
 
       <GuideProvenance guide={g} />
 
+      {/* Regenerate reads a new conversion, so say when that one failed:
+          the guide above is still the old one. */}
+      {viewer.isAdmin && !editing && conversionFailed}
       {viewer.isAdmin && !editing && (
         <div style={{ display: "flex", gap: 8 }}>
           <Button

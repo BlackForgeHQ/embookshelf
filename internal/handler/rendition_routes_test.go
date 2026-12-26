@@ -213,8 +213,10 @@ func TestRenditionGenerateGateChain(t *testing.T) {
 
 // TestRenditionGenerateStartsTheConversionItWaitsFor — an artifact built
 // from the Markdown rendition has that rendition pending before the 202,
-// so a status poll started by the click has something to follow. A
-// rendition that needs nothing is left alone.
+// so a status poll started by the click has something to follow. A failed
+// one is converted again: the jobs never retry it on their own, so the
+// click is the only per-book way out. A rendition that needs nothing is
+// left alone.
 func TestRenditionGenerateStartsTheConversionItWaitsFor(t *testing.T) {
 	convert := jobs.MarkdownRenditionArgs{}.Kind()
 	artifacts := map[string]struct {
@@ -230,6 +232,7 @@ func TestRenditionGenerateStartsTheConversionItWaitsFor(t *testing.T) {
 	}{
 		"missing":    {fakeRenditions{missing: true}, true},
 		"stale":      {fakeRenditions{row: model.MarkdownRendition{State: model.RenditionReady, SourceContentHash: []byte{0xff}}}, true},
+		"failed":     {fakeRenditions{row: model.MarkdownRendition{State: model.RenditionFailed, Error: "converter: connection refused"}}, true},
 		"converting": {fakeRenditions{row: model.MarkdownRendition{State: model.RenditionRunning}}, false},
 		"ready":      {fakeRenditions{row: model.MarkdownRendition{State: model.RenditionReady, SourceContentHash: []byte{0x01}}}, false},
 	}
