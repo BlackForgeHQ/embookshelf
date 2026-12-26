@@ -95,9 +95,14 @@ func (h *Handler) renditionGenerate(c *gin.Context, s bookScope, spec renditionR
 	if spec.fromMarkdown && h.markdown != nil && model.Convertible(s.Book.Format) {
 		// Reading requests a rendition that is missing or stale, so its
 		// row is pending before the 202 and the status poll this click
-		// starts has something to follow. Best effort: the artifact's own
-		// job reads again, and is where a failure gets recorded.
-		_, _ = h.markdown.Text(ctx, s.Book, 0)
+		// starts has something to follow. A failed one is only ever
+		// retried by someone asking, which a click on this route is. Best
+		// effort: the artifact's own job reads again, and is where a
+		// failure gets recorded.
+		var failed *service.RenditionFailedError
+		if _, err := h.markdown.Text(ctx, s.Book, 0); errors.As(err, &failed) {
+			_ = h.markdown.Request(ctx, s.Book.ID)
+		}
 	}
 	if err := spec.request(ctx, s.Book.ID); err != nil {
 		writeServerError(c, spec.requestOp, err)

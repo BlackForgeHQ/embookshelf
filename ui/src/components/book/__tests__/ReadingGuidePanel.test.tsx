@@ -16,15 +16,21 @@ function reply(status: number, body: unknown) {
 }
 
 let markdownReply: unknown = { state: "none", stale: false }
+let guideReply: unknown = null
 
 beforeEach(() => {
+  guideReply = null
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     if (url === "/api/v1/books/b1/guide" && init?.method === "POST") {
       return Promise.resolve(reply(202, null))
     }
     if (url === "/api/v1/books/b1/guide") {
-      return Promise.resolve(reply(404, { error: "not found" }))
+      return Promise.resolve(
+        guideReply
+          ? reply(200, { guide: guideReply })
+          : reply(404, { error: "not found" })
+      )
     }
     if (url === "/api/v1/books/b1/markdown") {
       return Promise.resolve(reply(200, markdownReply))
@@ -134,4 +140,29 @@ it("follows the conversion that Generate starts", async () => {
   await waitFor(() => {
     expect(screen.getByText(/Converting the book's text/)).toBeTruthy()
   })
+})
+
+// Regenerate converts again too, and a guide already on screen must not
+// hide that the conversion failed: the old text would look like the new.
+it("says beside Regenerate that the conversion failed", async () => {
+  guideReply = {
+    about: "Sand.",
+    audience: "",
+    notFor: "",
+    problems: "",
+    sourceKind: "full_text",
+    model: "m",
+    language: "en",
+    generatedAt: "2026-01-01T00:00:00Z",
+    editedByUser: false,
+  }
+  markdownReply = { state: "failed", stale: false, error: "OCR is required" }
+  renderPanel("PDF")
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: "Regenerate" })).toBeTruthy()
+    expect(
+      screen.getByText("Book text conversion failed: OCR is required")
+    ).toBeTruthy()
+  })
+  expect(screen.getByText("Sand.")).toBeTruthy()
 })

@@ -135,32 +135,16 @@ func (h *Handler) BookGuideGenerate(c *gin.Context, s bookScope) {
 
 // guidePreflightConvertible refuses at the button what the guide job
 // would only discover in thirty seconds (ADR-0033 §5): a Convertible
-// book whose text depends on an unconfigured converter, or on a
-// conversion that already failed — whose message travels verbatim,
-// because it is the thing the admin has to act on. Everything else —
-// missing, stale, converting — is not a refusal: the chain requests what
-// is needed (fromMarkdown) and the guide's retry is the wait.
+// book whose text depends on an unconfigured converter. The rendition's
+// own state — missing, stale, converting, failed — is not a refusal: the
+// chain requests what is needed (fromMarkdown) and the guide's retry is
+// the wait.
 func (h *Handler) guidePreflightConvertible(c *gin.Context, s bookScope) bool {
 	if !model.Convertible(s.Book.Format) || h.renditions == nil {
 		return true
 	}
-	if _, ok := h.requireConverter(c); !ok {
-		return false
-	}
-	rendition, err := h.renditions.GetByBookID(c.Request.Context(), s.Book.ID)
-	if errors.Is(err, repo.ErrNotFound) {
-		// No row is fine: the generate chain requests the conversion.
-		return true
-	}
-	if err != nil {
-		writeServerError(c, "read markdown rendition", err)
-		return false
-	}
-	if rendition.State == model.RenditionFailed {
-		writeError(c, http.StatusBadGateway, rendition.Error)
-		return false
-	}
-	return true
+	_, ok := h.requireConverter(c)
+	return ok
 }
 
 type readingGuideEditReq struct {
