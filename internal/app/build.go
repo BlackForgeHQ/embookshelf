@@ -610,6 +610,7 @@ func buildHTTP(w wiring, r repos, s services, q queue.Client, version, commit st
 				Epub:             r.epubRendition,
 				MarkdownRequests: service.NewMarkdownRequests(r.rendition, w.enq),
 				EpubRequests:     service.NewEpubRequests(r.epubRendition, w.enq),
+				Feed:             service.NewMarkdownFeed(r.rendition, service.NewBookOps(s.libStore, r.file), w.enq),
 			},
 			s.audiobook,
 		),

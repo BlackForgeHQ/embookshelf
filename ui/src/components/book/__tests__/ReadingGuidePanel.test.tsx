@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 import { ReadingGuidePanel } from "@/components/book/ReadingGuidePanel"
@@ -18,8 +18,11 @@ function reply(status: number, body: unknown) {
 let markdownReply: unknown = { state: "none", stale: false }
 
 beforeEach(() => {
-  vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    if (url === "/api/v1/books/b1/guide" && init?.method === "POST") {
+      return Promise.resolve(reply(202, null))
+    }
     if (url === "/api/v1/books/b1/guide") {
       return Promise.resolve(reply(404, { error: "not found" }))
     }
@@ -114,4 +117,21 @@ it("polls the conversion and surfaces the transition", async () => {
   } finally {
     vi.useRealTimers()
   }
+})
+
+// Generating a guide starts the conversion it reads from, so the click
+// has to refresh that status too. Without it the panel went on offering
+// Generate while the server converted, and never showed a failure.
+it("follows the conversion that Generate starts", async () => {
+  markdownReply = { state: "none", stale: false }
+  renderPanel("PDF")
+  const generate = await screen.findByRole("button", {
+    name: /Generate reading guide/,
+  })
+  // The server has the row pending before it answers the POST.
+  markdownReply = { state: "pending", stale: false }
+  fireEvent.click(generate)
+  await waitFor(() => {
+    expect(screen.getByText(/Converting the book's text/)).toBeTruthy()
+  })
 })

@@ -1,5 +1,6 @@
 import { api } from "./client"
 import { bookQueryKey } from "./books"
+import { bookMarkdownQueryKey } from "./markdown"
 import { defineMutation } from "./mutation"
 import { defineQuery } from "./query"
 
@@ -35,11 +36,13 @@ export async function fetchBookGuide(id: string): Promise<ReadingGuide | null> {
 }
 
 // generateBookGuide returns 202: the work runs on the queue and the
-// `guide.updated` SSE event busts the cache when it lands.
+// `guide.updated` SSE event busts the cache when it lands. A PDF's guide
+// starts the Markdown conversion it is written from, so that status moves
+// with the click.
 export const generateBookGuide = defineMutation({
   fn: (id: string): Promise<void> =>
     api<void>(`/api/v1/books/${id}/guide`, { method: "POST" }),
-  invalidates: (id) => [bookGuideQueryKey(id)],
+  invalidates: (id) => [bookGuideQueryKey(id), bookMarkdownQueryKey(id)],
 })
 
 export type ReadingGuideEdit = {

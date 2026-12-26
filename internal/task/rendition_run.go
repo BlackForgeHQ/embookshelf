@@ -18,8 +18,8 @@ type renditionFailedWriter interface {
 
 // renditionStep is one unit of a rendition worker's work. On failure it
 // reports what the row should say (empty msg means the row is not
-// written — a cascaded row, or a repo write that itself failed) and
-// whether the failure is permanent.
+// written — a cascaded row, a repo write that itself failed, or a wait
+// for another artifact) and whether the failure is permanent.
 type renditionStep func(ctx context.Context) (msg string, permanent bool, err error)
 
 // renditionRun executes steps in order and owns the loud-failure

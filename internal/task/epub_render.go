@@ -94,9 +94,10 @@ func EpubRender(ctx context.Context, a jobs.EpubRenderArgs, deps EpubRenderDeps)
 				// The chained stage's message, verbatim (ADR-0034 §5).
 				return failed.Msg, true, fmt.Errorf("markdown rendition failed: %w", err)
 			case errors.Is(err, service.ErrRenditionPending):
-				// Loud but transient: the poll sees "waiting for the
-				// markdown rendition", and the retry is the wait.
-				return "waiting for the markdown rendition", false, err
+				// Not a failure, so nothing is written: the row stays
+				// running, which keeps a status poll going, and the retry
+				// is the wait.
+				return "", false, err
 			default:
 				return "read markdown rendition: " + err.Error(), false, err
 			}

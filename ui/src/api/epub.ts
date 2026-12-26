@@ -1,4 +1,5 @@
 import { api } from "./client"
+import { bookMarkdownQueryKey } from "./markdown"
 import { defineMutation } from "./mutation"
 import { defineQuery } from "./query"
 
@@ -34,5 +35,8 @@ export const generateBookEpub = defineMutation({
     api<void>(`/api/v1/books/${encodeURIComponent(bookId)}/epub`, {
       method: "POST",
     }),
-  invalidates: (bookId) => [bookEpubQueryKey(bookId)],
+  invalidates: (bookId) => [
+    bookEpubQueryKey(bookId),
+    bookMarkdownQueryKey(bookId),
+  ],
 })

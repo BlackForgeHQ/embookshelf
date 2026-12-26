@@ -3,10 +3,13 @@
 package handler
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +208,71 @@ func TestRenditionGenerateGateChain(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// TestRenditionGenerateStartsTheConversionItWaitsFor — an artifact built
+// from the Markdown rendition has that rendition pending before the 202,
+// so a status poll started by the click has something to follow. A
+// rendition that needs nothing is left alone.
+func TestRenditionGenerateStartsTheConversionItWaitsFor(t *testing.T) {
+	convert := jobs.MarkdownRenditionArgs{}.Kind()
+	artifacts := map[string]struct {
+		invoke func(h *Handler, c *gin.Context, s bookScope)
+		own    string
+	}{
+		"epub":  {func(h *Handler, c *gin.Context, s bookScope) { h.BookEpubGenerate(c, s) }, jobs.EpubRenderArgs{}.Kind()},
+		"guide": {func(h *Handler, c *gin.Context, s bookScope) { h.BookGuideGenerate(c, s) }, jobs.ReadingGuideArgs{}.Kind()},
+	}
+	renditions := map[string]struct {
+		store   fakeRenditions
+		convert bool
+	}{
+		"missing":    {fakeRenditions{missing: true}, true},
+		"stale":      {fakeRenditions{row: model.MarkdownRendition{State: model.RenditionReady, SourceContentHash: []byte{0xff}}}, true},
+		"converting": {fakeRenditions{row: model.MarkdownRendition{State: model.RenditionRunning}}, false},
+		"ready":      {fakeRenditions{row: model.MarkdownRendition{State: model.RenditionReady, SourceContentHash: []byte{0x01}}}, false},
+	}
+	for name, art := range artifacts {
+		for state, r := range renditions {
+			t.Run(name+" "+state, func(t *testing.T) {
+				q, store, epubs := &captureQueue{}, r.store, &fakeEpubRenditions{missing: true}
+				feed := service.NewMarkdownFeed(&store, service.NewBookOps(nil, nil), q)
+				feed.CurrentHash = func(context.Context, model.Book) []byte { return []byte{0x01} }
+				feed.Open = func(context.Context, model.Book, string) (io.ReadCloser, error) {
+					return io.NopCloser(strings.NewReader("text")), nil
+				}
+				h := &Handler{
+					appSettings: &fakeAppSettings{
+						converter: repo.ConverterConfig{Enabled: true, BaseURL: "http://c"},
+						guide:     repo.ReadingGuideConfig{Enabled: true},
+					},
+					queue: q, renditions: &store, markdown: feed,
+					epubRenditions: epubs, epubRequests: service.NewEpubRequests(epubs, q),
+					guides: &fakeReadingGuideStore{missing: true},
+				}
+				c, rec := settingsCtx(t, http.MethodPost, "/x", "")
+				art.invoke(h, c, pdfScope())
+				if httpStatus(c, rec) != http.StatusAccepted {
+					t.Fatalf("status = %d (body %s)", rec.Code, rec.Body.String())
+				}
+
+				want := []string{art.own}
+				if r.convert {
+					want = []string{convert, art.own}
+				}
+				var got []string
+				for _, a := range q.enqueued {
+					got = append(got, a.Kind())
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("queued %v, want %v", got, want)
+				}
+				if store.started != r.convert {
+					t.Errorf("markdown row started = %v, want %v", store.started, r.convert)
+				}
+			})
+		}
 	}
 }
 
