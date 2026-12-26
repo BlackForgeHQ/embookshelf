@@ -7,9 +7,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/blackforge/embookshelf/internal/model"
+	"github.com/blackforge/embookshelf/internal/repo"
 	"github.com/blackforge/embookshelf/internal/storage"
 	"github.com/blackforge/embookshelf/internal/storage/local"
 )
@@ -52,7 +54,6 @@ func localRenameFixture(t *testing.T) (*FolderRenamer, *LibraryHandle, model.Boo
 		Storage: fs,
 	}
 	r := NewFolderRenamer(FolderRenamerDeps{
-		Store: &fakeBookWriter{},
 		Files: &fakeFileRepo{files: []model.File{
 			{ID: "f1", Location: oldFolder + "/hobbit.epub", Format: "EPUB"},
 		}},
@@ -68,7 +69,7 @@ func localRenameFixture(t *testing.T) (*FolderRenamer, *LibraryHandle, model.Boo
 func TestRelocateMovesAFolderedBookAndReportsWhereItLanded(t *testing.T) {
 	r, handle, book, libRoot := localRenameFixture(t)
 
-	res := r.Relocate(context.Background(), book, handle, "Tolkien/Hobbit", "Tolkien/The Hobbit")
+	res := r.Relocate(context.Background(), book, handle, "Tolkien/The Hobbit")
 
 	if !res.Done {
 		t.Fatalf("outcome = %+v, want done", res)
@@ -81,10 +82,10 @@ func TestRelocateMovesAFolderedBookAndReportsWhereItLanded(t *testing.T) {
 	}
 }
 
-// The dispatch is the module's own: an empty oldFolder is a flat-layout
-// Book, and Relocate answers it with the ADR-0003 §5 migration rather
-// than a rename — the position of that branch is stated here and
-// nowhere in the write pipeline.
+// The dispatch is the module's own: a book whose file sits loose at the
+// library root is a flat-layout Book, and Relocate answers it with the
+// ADR-0003 §5 migration rather than a rename — the position of that
+// branch is stated here and nowhere in the write pipeline.
 func TestRelocateDispatchesAFlatLayoutBookToTheMigration(t *testing.T) {
 	libRoot := t.TempDir()
 	fs, err := local.New("/")
@@ -99,7 +100,6 @@ func TestRelocateDispatchesAFlatLayoutBookToTheMigration(t *testing.T) {
 		Storage: fs,
 	}
 	r := NewFolderRenamer(FolderRenamerDeps{
-		Store: &fakeBookWriter{},
 		Files: &fakeFileRepo{files: []model.File{{ID: "f1", Location: "hobbit.epub", Format: "EPUB"}}},
 	})
 	book := model.Book{
@@ -107,7 +107,7 @@ func TestRelocateDispatchesAFlatLayoutBookToTheMigration(t *testing.T) {
 		Format: "EPUB", Path: "hobbit.epub",
 	}
 
-	res := r.Relocate(context.Background(), book, handle, "", "Tolkien/The Hobbit")
+	res := r.Relocate(context.Background(), book, handle, "Tolkien/The Hobbit")
 
 	if !res.Done {
 		t.Fatalf("outcome = %+v, want the migration to have run", res)
@@ -121,7 +121,7 @@ func TestRelocateDeclinesALibraryWithNoRoot(t *testing.T) {
 	r, handle, book, _ := localRenameFixture(t)
 	handle.Library.Path = ""
 
-	res := r.Relocate(context.Background(), book, handle, "Tolkien/Hobbit", "Tolkien/The Hobbit")
+	res := r.Relocate(context.Background(), book, handle, "Tolkien/The Hobbit")
 
 	if res.Done || res.Err != nil {
 		t.Fatalf("outcome = %+v, want a decline", res)
@@ -138,7 +138,7 @@ func TestRelocateReportsABrokenMove(t *testing.T) {
 	boom := errors.New("disk went away")
 	handle.Storage = brokenMover{Storage: handle.Storage, err: boom}
 
-	res := r.Relocate(context.Background(), book, handle, "Tolkien/Hobbit", "Tolkien/The Hobbit")
+	res := r.Relocate(context.Background(), book, handle, "Tolkien/The Hobbit")
 
 	if res.Done {
 		t.Fatal("a broken move reported done")
@@ -151,6 +151,45 @@ func TestRelocateReportsABrokenMove(t *testing.T) {
 	}
 }
 
+// A rename whose write is refused is undone: the rows still name the old
+// folder, so that is where the file has to be.
+func TestRelocateMovesTheFolderBackWhenTheWriteIsRefused(t *testing.T) {
+	_, handle, book, libRoot := localRenameFixture(t)
+	refused := errors.New("serialization failure")
+	r := NewFolderRenamer(FolderRenamerDeps{Files: &fakeFileRepo{
+		files:   []model.File{{ID: "f1", Location: "Tolkien/Hobbit/hobbit.epub", Format: "EPUB"}},
+		moveErr: refused,
+	}})
+
+	res := r.Relocate(context.Background(), book, handle, "Tolkien/The Hobbit")
+
+	if res.Done || !errors.Is(res.Err, refused) {
+		t.Fatalf("outcome = %+v, want the refused write", res)
+	}
+	if _, err := os.Stat(filepath.Join(libRoot, "Tolkien/Hobbit/hobbit.epub")); err != nil {
+		t.Errorf("the file is not where its row says: %v", err)
+	}
+}
+
+// Only what the folder carried is reported moved. A legacy row's absolute
+// location counts as inside it, and comes out library-relative.
+func TestRelocateReportsOnlyTheFilesInTheFolder(t *testing.T) {
+	_, handle, book, libRoot := localRenameFixture(t)
+	files := &fakeFileRepo{files: []model.File{
+		{ID: "f1", Location: filepath.Join(libRoot, "Tolkien/Hobbit/hobbit.epub"), Format: "EPUB"},
+		{ID: "f2", Location: "Elsewhere/Kept/hobbit.mp3", Format: "MP3"},
+	}}
+	r := NewFolderRenamer(FolderRenamerDeps{Files: files})
+
+	if res := r.Relocate(context.Background(), book, handle, "Tolkien/The Hobbit"); !res.Done {
+		t.Fatalf("outcome = %+v, want done", res)
+	}
+	want := []repo.FileLocationUpdate{{FileID: "f1", Location: "Tolkien/The Hobbit/hobbit.epub"}}
+	if len(files.moves) != 1 || !slices.Equal(files.moves[0].Files, want) {
+		t.Errorf("moves = %+v, want %+v", files.moves, want)
+	}
+}
+
 // ADR-0005 is fail-closed: without an orphan queue the source delete
 // cannot be deferred safely, so the rename does not start. A decline,
 // not a break — nothing was attempted.
@@ -158,7 +197,7 @@ func TestRelocateBackendDeclinesWithoutAnOrphanQueue(t *testing.T) {
 	r, handle, book, _ := localRenameFixture(t)
 	handle.Storage = objectStore{Storage: handle.Storage}
 
-	res := r.Relocate(context.Background(), book, handle, "Tolkien/Hobbit", "Tolkien/The Hobbit")
+	res := r.Relocate(context.Background(), book, handle, "Tolkien/The Hobbit")
 
 	if res.Done || res.Err != nil {
 		t.Fatalf("outcome = %+v, want a fail-closed decline", res)
@@ -172,10 +211,13 @@ func TestRelocateBackendDeclinesWithoutAnOrphanQueue(t *testing.T) {
 // a flat-layout dispatch on one has nothing to migrate — a decline
 // rather than an attempted listing.
 func TestRelocateDeclinesAFlatLayoutObjectStoreBook(t *testing.T) {
-	r, handle, book, _ := localRenameFixture(t)
+	_, handle, book, _ := localRenameFixture(t)
 	handle.Storage = objectStore{Storage: handle.Storage}
+	r := NewFolderRenamer(FolderRenamerDeps{
+		Files: &fakeFileRepo{files: []model.File{{ID: "f1", Location: "hobbit.epub", Format: "EPUB"}}},
+	})
 
-	res := r.Relocate(context.Background(), book, handle, "", "Tolkien/The Hobbit")
+	res := r.Relocate(context.Background(), book, handle, "Tolkien/The Hobbit")
 
 	if res.Done || res.Err != nil {
 		t.Fatalf("outcome = %+v, want a decline", res)
@@ -201,7 +243,6 @@ func TestRelocateMigrationMovesOnlyThisBooksFiles(t *testing.T) {
 		Storage: fs,
 	}
 	r := NewFolderRenamer(FolderRenamerDeps{
-		Store: &fakeBookWriter{},
 		Files: &fakeFileRepo{files: []model.File{{ID: "f1", Location: "hobbit.epub", Format: "EPUB"}}},
 	})
 	book := model.Book{
@@ -209,7 +250,7 @@ func TestRelocateMigrationMovesOnlyThisBooksFiles(t *testing.T) {
 		Format: "EPUB", Path: "hobbit.epub",
 	}
 
-	res := r.Relocate(context.Background(), book, handle, "", "Tolkien/The Hobbit")
+	res := r.Relocate(context.Background(), book, handle, "Tolkien/The Hobbit")
 
 	if !res.Done {
 		t.Fatalf("outcome = %+v, want done", res)
@@ -242,22 +283,18 @@ func TestRelocateRefusesATargetOutsideTheLibraryInsteadOfWritingItAbsolute(t *te
 		Library: model.Library{ID: "lib1", Path: dir},
 		Storage: fs,
 	}
-	store := &fakeBookWriter{}
-	r := NewFolderRenamer(FolderRenamerDeps{Store: store, Files: &fakeFileRepo{}})
-	folder := "Tolkien/Hobbit"
-	book := model.Book{
-		ID: "b1", LibraryID: "lib1", Format: "EPUB",
-		Path: folder + "/hobbit.epub", FolderPath: &folder,
-	}
+	book := model.Book{ID: "b1", LibraryID: "lib1", Format: "EPUB"}
 
 	// Empty and ".." both resolve to something that is not a folder
 	// inside the library; the rename arm and the flat-layout migration
 	// arm each get one.
-	for _, tc := range []struct{ oldFolder, newFolder string }{
-		{"Tolkien/Hobbit", ""},
-		{"", "../escaped"},
+	for _, tc := range []struct{ location, newFolder string }{
+		{"Tolkien/Hobbit/hobbit.epub", ""},
+		{"hobbit.epub", "../escaped"},
 	} {
-		res := r.Relocate(context.Background(), book, handle, tc.oldFolder, tc.newFolder)
+		files := &fakeFileRepo{files: []model.File{{ID: "f1", Location: tc.location, Format: "EPUB"}}}
+		r := NewFolderRenamer(FolderRenamerDeps{Files: files})
+		res := r.Relocate(context.Background(), book, handle, tc.newFolder)
 
 		if res.Done {
 			t.Errorf("relocate to %q reported done", tc.newFolder)
@@ -265,10 +302,9 @@ func TestRelocateRefusesATargetOutsideTheLibraryInsteadOfWritingItAbsolute(t *te
 		if res.Err == nil {
 			t.Errorf("relocate to %q reported no error", tc.newFolder)
 		}
-	}
-
-	if len(store.folderPathCalls) != 0 {
-		t.Errorf("folder_path was written anyway: %+v", store.folderPathCalls)
+		if len(files.moves) != 0 {
+			t.Errorf("a move was recorded anyway: %+v", files.moves)
+		}
 	}
 	if _, err := os.Stat(oldDir); err != nil {
 		t.Errorf("the book's folder moved: %v", err)

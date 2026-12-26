@@ -87,63 +87,6 @@ func (f *cascadingFiles) ListByBook(context.Context, string) ([]model.File, erro
 	return f.rows, nil
 }
 
-// A book with an EPUB and a generated narration — the shape that makes
-// the old single-path unlink insufficient.
-func twoFileBook() (model.Book, *fakeFiles) {
-	return model.Book{ID: "b1", Format: "EPUB"}, &fakeFiles{byBook: map[string][]model.File{
-		"b1": {
-			{Location: "Author/Title/book.epub", Format: "EPUB"},
-			{Location: "Author/Title/book.mp3", Format: "MP3"},
-		},
-	}}
-}
-
-// ---------------------------------------------------------------------------
-// BookFileLocations
-// ---------------------------------------------------------------------------
-
-func TestBookFileLocationsReturnsEveryKey(t *testing.T) {
-	t.Parallel()
-
-	book, files := twoFileBook()
-	handle := &LibraryHandle{Library: model.Library{ID: "lib1"}, files: files}
-
-	got, err := handle.BookFileLocations(context.Background(), book.ID)
-	if err != nil {
-		t.Fatalf("BookFileLocations: %v", err)
-	}
-	sort.Strings(got)
-	want := []string{"Author/Title/book.epub", "Author/Title/book.mp3"}
-	if len(got) != len(want) {
-		t.Fatalf("locations = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("locations[%d] = %q, want %q", i, got[i], want[i])
-		}
-	}
-}
-
-// The keys must be readable before the row is deleted; a book whose
-// files rows have already cascaded yields nothing, which is exactly why
-// the caller has to snapshot first.
-func TestBookFileLocationsIsEmptyOnceRowsAreGone(t *testing.T) {
-	t.Parallel()
-
-	handle := &LibraryHandle{
-		Library: model.Library{ID: "lib1"},
-		files:   &fakeFiles{byBook: map[string][]model.File{}},
-	}
-
-	got, err := handle.BookFileLocations(context.Background(), "b1")
-	if err != nil {
-		t.Fatalf("BookFileLocations: %v", err)
-	}
-	if len(got) != 0 {
-		t.Errorf("locations = %v, want empty", got)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // DeleteBookAndBytes — the operation that owns the ordering
 // ---------------------------------------------------------------------------
@@ -169,7 +112,7 @@ func TestDeleteBookAndBytesSnapshotsBeforeTheRowGoesAndRemovesBytesAfter(t *test
 	handle := &LibraryHandle{Library: model.Library{ID: "lib1"}, Storage: store, files: files}
 
 	rowDeletes := 0
-	bytesErr, err := handle.DeleteBookAndBytes(context.Background(), "b1",
+	bytesErr, err := handle.DeleteBookAndBytes(context.Background(), model.Book{ID: "b1", Format: "EPUB"},
 		func(context.Context) error {
 			rowDeletes++
 			files.gone = true // the FK cascade
@@ -186,7 +129,7 @@ func TestDeleteBookAndBytesSnapshotsBeforeTheRowGoesAndRemovesBytesAfter(t *test
 	}
 
 	sort.Strings(store.deleted)
-	want := []string{"Author/Title/book.epub", "Author/Title/book.mp3"}
+	want := []string{"Author/Title/book.epub", "Author/Title/book.mp3", "Author/Title/metadata.embookshelf.json"}
 	if len(store.deleted) != len(want) {
 		t.Fatalf("deleted %v, want %v — the locations were snapshotted after the cascade", store.deleted, want)
 	}
@@ -195,8 +138,8 @@ func TestDeleteBookAndBytesSnapshotsBeforeTheRowGoesAndRemovesBytesAfter(t *test
 			t.Errorf("deleted[%d] = %q, want %q", i, store.deleted[i], want[i])
 		}
 	}
-	if len(store.sawRowGone) != 2 {
-		t.Fatalf("storage saw %d deletes, want 2", len(store.sawRowGone))
+	if len(store.sawRowGone) != len(want) {
+		t.Fatalf("storage saw %d deletes, want %d", len(store.sawRowGone), len(want))
 	}
 	for i, gone := range store.sawRowGone {
 		if !gone {
@@ -224,7 +167,7 @@ func TestDeleteBookAndBytesDefersToTheSweeperAfterTheRowGoes(t *testing.T) {
 		orphans: orphans,
 	}
 
-	bytesErr, err := handle.DeleteBookAndBytes(context.Background(), "b1",
+	bytesErr, err := handle.DeleteBookAndBytes(context.Background(), model.Book{ID: "b1", Format: "EPUB"},
 		func(context.Context) error { files.gone = true; return nil })
 	if err != nil || bytesErr != nil {
 		t.Fatalf("DeleteBookAndBytes: err=%v bytesErr=%v", err, bytesErr)
@@ -233,8 +176,8 @@ func TestDeleteBookAndBytesDefersToTheSweeperAfterTheRowGoes(t *testing.T) {
 	if len(store.deleted) != 0 {
 		t.Errorf("removed %v inline; the grace window exists so an in-flight presigned download finishes", store.deleted)
 	}
-	if len(orphans.rows) != 2 {
-		t.Fatalf("enqueued %d orphans, want 2 — the snapshot was taken after the cascade", len(orphans.rows))
+	if len(orphans.rows) != 3 {
+		t.Fatalf("enqueued %d orphans, want 3 — the snapshot was taken after the cascade", len(orphans.rows))
 	}
 	if len(orphans.sawRowGone) != 1 || !orphans.sawRowGone[0] {
 		t.Errorf("orphans were enqueued while the books row still existed (%v)", orphans.sawRowGone)
@@ -251,7 +194,7 @@ func TestDeleteBookAndBytesTouchesNoBytesWhenTheRowDeleteFails(t *testing.T) {
 	handle := &LibraryHandle{Library: model.Library{ID: "lib1"}, Storage: store, files: files}
 
 	refused := errors.New("book not found")
-	bytesErr, err := handle.DeleteBookAndBytes(context.Background(), "b1",
+	bytesErr, err := handle.DeleteBookAndBytes(context.Background(), model.Book{ID: "b1", Format: "EPUB"},
 		func(context.Context) error { return refused })
 	if !errors.Is(err, refused) {
 		t.Fatalf("err = %v, want the row delete's own error", err)

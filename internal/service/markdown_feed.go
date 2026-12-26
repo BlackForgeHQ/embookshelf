@@ -11,6 +11,7 @@ import (
 	"github.com/blackforge/embookshelf/internal/jobs"
 	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/repo"
+	"github.com/blackforge/embookshelf/internal/storage"
 )
 
 // ErrRenditionPending says the Markdown rendition is not ready yet —
@@ -29,7 +30,7 @@ type RenditionFailedError struct {
 func (e *RenditionFailedError) Error() string { return e.Msg }
 
 // renditionReader is the slice of BookMarkdownRenditionRepo the feed
-// reads through.
+// and the LibraryHandle read through.
 type renditionReader interface {
 	GetByBookID(ctx context.Context, bookID string) (model.MarkdownRendition, error)
 }
@@ -108,6 +109,10 @@ func (f *MarkdownFeed) Text(ctx context.Context, book model.Book, textCap int64)
 	}
 
 	r, err := f.Open(ctx, book, rendition.Location)
+	if errors.Is(err, storage.ErrNotFound) {
+		// Ready on record, gone from storage: absent like any other.
+		return "", f.request(ctx, book.ID)
+	}
 	if err != nil {
 		return "", fmt.Errorf("open markdown rendition: %w", err)
 	}

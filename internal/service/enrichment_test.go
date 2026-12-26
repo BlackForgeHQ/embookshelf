@@ -88,6 +88,11 @@ type fakeBookStore struct {
 	updateErr error
 }
 
+// UpdateMetadata makes the fake a BookMetadataWriter too, so the same
+// object can back the MetadataWriter the enrichment service writes
+// through. That is deliberate: assertions on f.updated observe the DB
+// step of the real pipeline, not a direct repo call that only ever
+// existed in tests.
 func (f *fakeBookStore) UpdateMetadata(_ context.Context, b model.Book) error {
 	if f.updateErr != nil {
 		return f.updateErr
@@ -101,16 +106,6 @@ func (f *fakeBookStore) SetCover(_ context.Context, _ string, _ bool, mime strin
 }
 func (f *fakeBookStore) SetCoverHash(_ context.Context, _ string, hash []byte) error {
 	f.coverHash = hash
-	return nil
-}
-
-// SetFolderPath and RenameFolderTx round the fake out to
-// BookMetadataWriter, so the same object can back the MetadataWriter the
-// enrichment service now writes through. That is deliberate: assertions
-// on f.updated therefore observe the DB step of the real pipeline, not a
-// direct repo call that only ever existed in tests.
-func (f *fakeBookStore) SetFolderPath(_ context.Context, _, _, _ string) error { return nil }
-func (f *fakeBookStore) RenameFolderTx(_ context.Context, _ repo.RenameFolderTxArgs) error {
 	return nil
 }
 

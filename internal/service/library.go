@@ -303,7 +303,7 @@ func (s *LibraryService) DeleteBook(ctx context.Context, book model.Book) error 
 			return err
 		}
 	} else {
-		bytesErr, err := handle.DeleteBookAndBytes(ctx, book.ID, deleteRow)
+		bytesErr, err := handle.DeleteBookAndBytes(ctx, book, deleteRow)
 		if err != nil {
 			return err
 		}

@@ -14,9 +14,9 @@ import (
 )
 
 // FileState is every question and every write the drift reconcile makes
-// of the files table, and nothing else. Five methods: read the library's
-// rows, find rows by content, point a row at a new location, and raise
-// or lower the missing flag.
+// of the files table, and nothing else. Four methods: read the library's
+// rows, move a row to a new location, and raise or lower the missing
+// flag.
 //
 // What is absent is the point. There is no Insert, so a scan cannot
 // materialise a files row and could not be made to without widening this
@@ -26,12 +26,14 @@ import (
 // *repo.FileRepo satisfies it. So does an in-memory fake, which is why
 // the drift rules below are testable without a database.
 type FileState interface {
-	FileLocations
-
 	// ListByLibrary returns every files row in one library, including
 	// rows already flagged missing — a flagged row whose file reappears
 	// is exactly what the reconcile has to notice.
 	ListByLibrary(ctx context.Context, libraryID string) ([]model.File, error)
+	// UpdateLocation records that a row's file now lives elsewhere. What
+	// else that moves — the book's folder, when the file is its primary
+	// one — is the implementation's.
+	UpdateLocation(ctx context.Context, fileID, newLocation string) error
 	// MarkMissing soft-flags a row for the 24h purge sweeper.
 	MarkMissing(ctx context.Context, fileID string, when time.Time) error
 	// ClearMissing lifts that flag.
@@ -41,7 +43,7 @@ type FileState interface {
 // ReconcileInput is one library's scan: how to list it, where its bytes
 // can be read from, and the files table to reconcile against.
 type ReconcileInput struct {
-	// LibraryID scopes both the rows read and the content-hash matches
+	// LibraryID scopes the rows read, and so the content-hash matches
 	// acted on: the same bytes in another library are another library's
 	// book, not this one moving.
 	LibraryID string
@@ -96,9 +98,9 @@ type ReconcileReport struct {
 // ever creating anything.
 //
 //   - Unchanged — clear the missing flag if the row was carrying one.
-//   - New — hash the bytes and look for a same-library row with that
-//     content. A hit is an external rename: point the row at the new
-//     location. A miss is ignored; scan is not an ingest path.
+//   - New — hash the bytes and look for a Missing row with that content.
+//     A hit is an external rename: move the row to the new location. A
+//     miss is ignored; scan is not an ingest path.
 //   - Changed — no-op on the metadata, but clear the missing flag: the
 //     walk just saw the file, and a stale flag hands a present file to
 //     the purge sweeper. This is the arm the storage-v2 seeded rows land
@@ -148,13 +150,12 @@ func Reconcile(ctx context.Context, in ReconcileInput) (ReconcileReport, error) 
 		clearMissing(ctx, in.Files, f)
 	}
 
-	// New: relocate by hash. A same-library content hit means the file
-	// was renamed externally — point the existing row at the new
+	// New: relocate by hash. A Missing row with the same content means
+	// the file was renamed externally — move the existing row to the new
 	// location. No book is materialised; under ADR-0018 scan never
 	// ingests. The row ids it moved are what the Missing pass below has
-	// to skip: the location they used to live at also shows up as
-	// Missing in this same scan.
-	relocated := RelocateByHash(ctx, in.Store, in.Files, in.LibraryID, cs.New)
+	// to skip.
+	relocated := RelocateByHash(ctx, in.Store, in.Files, cs.New, cs.Missing)
 
 	// Changed: no-op on the metadata. Under ADR-0018 in-app edits are the
 	// only supported edit path; an external rewrite is out-of-scope and
