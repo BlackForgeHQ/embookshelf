@@ -4,7 +4,19 @@ import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 
 import type { Locator } from "../locator"
-import { decodeLocator, encodeLocator, locatorLabel } from "../locator"
+import {
+  decodeLocator,
+  encodeLocator,
+  locatorLabel,
+  pageProgress,
+} from "../locator"
+
+// PDF and comic each had this, and disagreed on a one-page book.
+it("puts the first page at 0, the last at 1, and a lone page at 1", () => {
+  expect(pageProgress(0, 240)).toBe(0)
+  expect(pageProgress(239, 240)).toBe(1)
+  expect(pageProgress(0, 1)).toBe(1)
+})
 
 describe("round trip", () => {
   // One case per kind. A token that survives encode(decode(token)) is a

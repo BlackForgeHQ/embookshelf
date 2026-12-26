@@ -149,12 +149,14 @@ export const EpubReader = forwardRef<EpubReaderHandle, Props>(
           // place the reader has been.
           // eslint-disable-next-line @typescript-eslint/no-explicit-any -- epub.js ships no types for this surface
           rendition.on("relocated", (location: any) => {
-            if (!location?.start) return
+            // No CFI is no place to report.
+            const cfi: string | undefined = location?.start?.cfi
+            if (!cfi) return
             // Until the book is indexed epub.js answers 0 for everywhere.
             // Passing that on saved 0% over the reader's real progress
             // every time a book was opened.
             onProgress?.({
-              cfi: location.start.cfi ?? "",
+              cfi,
               percent: indexed ? location.start.percentage : null,
             })
           })

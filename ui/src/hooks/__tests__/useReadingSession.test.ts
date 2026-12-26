@@ -3,7 +3,7 @@ import { act, renderHook } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { Locator } from "@/lib/locator"
-import { useReadingPosition } from "../useReadingPosition"
+import { useReadingSession } from "../useReadingSession"
 
 // The two things the module reaches for on a shell's behalf: the write
 // and the way out. A shell holds neither, which is what lets this file
@@ -27,6 +27,8 @@ const page = (n: number): Locator => ({ kind: "page", page: n })
 const time = (seconds: number): Locator => ({ kind: "time", seconds })
 const cfi = (c: string): Locator => ({ kind: "cfi", cfi: c })
 
+const SAVED = { progress: 0.5, at: page(120) }
+
 beforeEach(() => {
   vi.useFakeTimers()
   updateProgress.mockReset()
@@ -37,8 +39,65 @@ afterEach(() => {
 })
 
 function setup(debounceMs?: number) {
-  return renderHook(() => useReadingPosition({ bookId: BOOK, debounceMs }))
+  return renderHook(() => useReadingSession({ bookId: BOOK, saved: SAVED, debounceMs }))
 }
+
+// What a shell shows. Each of the four kept its own copy of this, and the
+// copies disagreed: a half-read PDF opened on an empty bar, a comic on a
+// full one (#472 fixed the EPUB's).
+describe("position", () => {
+  it("is the saved one until the renderer reports, and is not written", () => {
+    const { result } = setup(600)
+    expect(result.current.position).toEqual(SAVED)
+    act(() => void vi.advanceTimersByTime(5000))
+    expect(updateProgress).not.toHaveBeenCalled()
+  })
+
+  it("follows the renderer", () => {
+    const { result } = setup(600)
+    act(() => result.current.report(0.75, page(180)))
+    expect(result.current.position).toEqual({ progress: 0.75, at: page(180) })
+  })
+
+  // An EPUB knows its CFI long before it has been indexed.
+  it("keeps the last known progress when the renderer cannot say", () => {
+    const { result } = setup(600)
+    act(() => result.current.report(null, cfi("epubcfi(/6/2)")))
+    expect(result.current.position).toEqual({
+      progress: 0.5,
+      at: cfi("epubcfi(/6/2)"),
+    })
+    act(() => void vi.advanceTimersByTime(600))
+    expect(updateProgress).toHaveBeenLastCalledWith(BOOK, 0.5, "epubcfi(/6/2)")
+
+    act(() => result.current.report(0.7, cfi("epubcfi(/6/4)")))
+    act(() => result.current.report(null, cfi("epubcfi(/6/6)")))
+    expect(result.current.position.progress).toBe(0.7)
+  })
+})
+
+describe("phase", () => {
+  it("is opening until the renderer says otherwise", () => {
+    const { result } = setup()
+    expect(result.current.phase).toBe("opening")
+    act(() => result.current.opened())
+    expect(result.current.phase).toBe("open")
+  })
+
+  it("is failed when the book could not be opened", () => {
+    const { result } = setup()
+    act(() => result.current.fail())
+    expect(result.current.phase).toBe("failed")
+  })
+
+  // One comic page that will not load reports through the same callback.
+  it("stays open when something fails after the book opened", () => {
+    const { result } = setup()
+    act(() => result.current.opened())
+    act(() => result.current.fail())
+    expect(result.current.phase).toBe("open")
+  })
+})
 
 describe("report", () => {
   it("does not write until the debounce elapses", () => {
@@ -236,13 +295,15 @@ describe("identity", () => {
   // The shells pass report straight into child reader props. A new
   // function identity every render would retrigger their effects on each
   // page turn.
-  it("keeps report, settle and exit stable across re-renders", () => {
+  it("keeps everything a renderer is handed stable across re-renders", () => {
     const { result, rerender } = setup(600)
     const first = { ...result.current }
     rerender()
     expect(result.current.report).toBe(first.report)
     expect(result.current.settle).toBe(first.settle)
     expect(result.current.exit).toBe(first.exit)
+    expect(result.current.opened).toBe(first.opened)
+    expect(result.current.fail).toBe(first.fail)
   })
 
   // The reader emits progress on a timer; a bookId captured at mount
@@ -250,7 +311,7 @@ describe("identity", () => {
   // ran.
   it("writes to the newest book, not the one captured at mount", () => {
     const { result, rerender } = renderHook(
-      ({ bookId }) => useReadingPosition({ bookId, debounceMs: 600 }),
+      ({ bookId }) => useReadingSession({ bookId, saved: SAVED, debounceMs: 600 }),
       { initialProps: { bookId: BOOK } }
     )
     rerender({ bookId: "book-9" })
@@ -268,7 +329,7 @@ describe("identity", () => {
   // with a position still held, that ships the position early.
   it("does not write when the book changes mid-session", () => {
     const { result, rerender } = renderHook(
-      ({ bookId }) => useReadingPosition({ bookId, debounceMs: 600 }),
+      ({ bookId }) => useReadingSession({ bookId, saved: SAVED, debounceMs: 600 }),
       { initialProps: { bookId: BOOK } }
     )
     act(() => result.current.report(0.2, page(2)))

@@ -16,13 +16,12 @@ import type {
   EpubTocEntry,
 } from "@/components/EpubReader"
 import type { PdfProgress, PdfReaderHandle } from "@/components/PdfReader"
-import type { Locator } from "@/lib/locator"
 import { useApiMutation } from "@/api/mutation"
 import { runView } from "@/lib/audiobookRun"
 import {
   CONTINUOUS_DEBOUNCE_MS,
-  useReadingPosition,
-} from "@/hooks/useReadingPosition"
+  useReadingSession,
+} from "@/hooks/useReadingSession"
 import { useReaderShell } from "@/components/reader/useReaderShell"
 import {
   isNarratableFormat,
@@ -36,6 +35,7 @@ import {
   ChromeRestoreButton,
   ReaderShellHeader,
   CollapsibleChrome,
+  OpenedBook,
   ReaderContainer,
   ReaderFooter,
 } from "@/components/reader/Chrome"
@@ -72,7 +72,8 @@ export default function Reader() {
   if (book.isError || !book.data) {
     return <FullScreenMessage>Book not found.</FullScreenMessage>
   }
-  return <RenditionReader book={book.data} />
+  // Keyed: a reading session is one book's, and does not carry over.
+  return <RenditionReader key={book.data.id} book={book.data} />
 }
 
 /**
@@ -236,19 +237,6 @@ function TextReaderShell({ book }: { book: BookDetail }) {
   const shell = useReaderShell(book.id)
   const [toc, setToc] = useState<Array<TocItem>>([])
 
-  // epub.js unzips and lays the book out in-browser, which takes long
-  // enough on a real EPUB that the reader sat on blank paper with no
-  // sign anything was happening. "loading" until onReady, "error" if the
-  // boot throws.
-  const [bookState, setBookState] = useState<"loading" | "ready" | "error">(
-    "loading"
-  )
-
-  // Progress state mirrors what the reader reports. Used for the bottom
-  // scrubber and to compose the token we persist on unmount.
-  const [percent, setPercent] = useState(book.progress)
-  const [cfiState, setCfiState] = useState<string>(initialCfi ?? "")
-
   // Pending selection — set by rendition.on('selected'), cleared when
   // the user saves or dismisses it. Absence hides the selection toolbar,
   // so this doubles as the toolbar's visibility switch.
@@ -259,9 +247,14 @@ function TextReaderShell({ book }: { book: BookDetail }) {
 
   const epubRef = useRef<EpubReaderHandle>(null)
 
-  const { report: reportPosition, exit } = useReadingPosition({
+  const session = useReadingSession({
     bookId: book.id,
+    saved: {
+      progress: book.progress,
+      at: initialCfi ? { kind: "cfi", cfi: initialCfi } : null,
+    },
   })
+  const percent = session.position.progress
 
   // Annotations for this book — drives the notes panel AND the highlight
   // overlay. It stays here, immediately above the memo that reads it,
@@ -275,14 +268,6 @@ function TextReaderShell({ book }: { book: BookDetail }) {
   })
 
   const deleteAnnotationMut = useApiMutation(deleteAnnotation)
-
-  // Null until the reader has reported a position: the shell mounts
-  // before the renderer knows where it is, and the paged shells are the
-  // only ones with that gap — the module's bookmark treats null as a
-  // no-op, the guard every shell used to write by hand.
-  const bookmarkLocator: Locator | null = cfiState
-    ? { kind: "cfi", cfi: cfiState }
-    : null
 
   // Highlights for the rendition overlay. Stable reference when the
   // annotation list hasn't changed, so the effect in EpubReader doesn't
@@ -300,13 +285,8 @@ function TextReaderShell({ book }: { book: BookDetail }) {
     [annotations.data]
   )
 
-  const onEpubProgress = (p: EpubProgress) => {
-    // Until the reader knows the percentage, the saved one still stands.
-    const progress = p.percent ?? book.progress
-    setPercent(progress)
-    setCfiState(p.cfi)
-    reportPosition(progress, { kind: "cfi", cfi: p.cfi })
-  }
+  const onEpubProgress = (p: EpubProgress) =>
+    session.report(p.percent, { kind: "cfi", cfi: p.cfi })
 
   // Derived labels. An EPUB has no page count, so how far through it the
   // reader is *is* the position — the footer's right-hand label shows
@@ -318,7 +298,7 @@ function TextReaderShell({ book }: { book: BookDetail }) {
     <ReaderContainer background="var(--color-paper-0)">
       <CollapsibleChrome visible={shell.chromeVisible}>
         <ReaderShellHeader
-          onExit={exit}
+          onExit={session.exit}
           title={book.title}
           author={book.author}
           positionLabel={positionLabel}
@@ -341,7 +321,7 @@ function TextReaderShell({ book }: { book: BookDetail }) {
             <Icon name="aA" size={14} />
           </Button>
           <BookmarkButton
-            locator={bookmarkLocator}
+            locator={session.position.at}
             pending={shell.bookmarkPending}
             onBookmark={shell.bookmark}
           />
@@ -433,47 +413,24 @@ function TextReaderShell({ book }: { book: BookDetail }) {
             background: "var(--color-paper-0)",
           }}
         >
-          <EpubReader
-            ref={epubRef}
-            url={`/api/v1/books/${book.id}/file`}
-            initialCfi={initialCfi}
-            highlights={epubHighlights}
-            onReady={({ toc: t }) => {
-              setToc(t.flatMap(flatten))
-              setBookState("ready")
-            }}
-            onProgress={onEpubProgress}
-            onSelect={(sel) => setPendingSelection(sel)}
-            onError={() => setBookState("error")}
-          />
-
-          {bookState !== "ready" && (
-            <div
-              style={{
-                position: "absolute",
-                inset: 0,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                background: "var(--color-paper-0)",
+          {/* epub.js unzips and lays the book out in-browser, which takes
+              long enough on a real EPUB that blank paper reads as broken,
+              and it draws no loading line itself. */}
+          <OpenedBook phase={session.phase} opening="Opening the book…">
+            <EpubReader
+              ref={epubRef}
+              url={`/api/v1/books/${book.id}/file`}
+              initialCfi={initialCfi}
+              highlights={epubHighlights}
+              onReady={({ toc: t }) => {
+                setToc(t.flatMap(flatten))
+                session.opened()
               }}
-            >
-              <span
-                className="t-small italic"
-                style={{
-                  color:
-                    bookState === "error"
-                      ? "var(--color-accent-ink)"
-                      : "var(--color-ink-3)",
-                }}
-                role={bookState === "error" ? "alert" : "status"}
-              >
-                {bookState === "error"
-                  ? "Couldn't open this book."
-                  : "Opening the book…"}
-              </span>
-            </div>
-          )}
+              onProgress={onEpubProgress}
+              onSelect={(sel) => setPendingSelection(sel)}
+              onError={session.fail}
+            />
+          </OpenedBook>
 
           {/* Selection toolbar — shown whenever the user drags across
               text and epub.js emits a `selected` event. Pending
@@ -608,9 +565,7 @@ function PdfReaderShell({ book }: { book: BookDetail }) {
 
   const shell = useReaderShell(book.id)
 
-  // Progress state mirrors what the reader reports. Used for the bottom
-  // scrubber and to compose the token we persist on unmount.
-  const [percent, setPercent] = useState(0)
+  // For the "p.7 / p.240" labels, and for the page a new note lands on.
   const [pageState, setPageState] = useState<{
     current: number
     total: number
@@ -618,9 +573,14 @@ function PdfReaderShell({ book }: { book: BookDetail }) {
 
   const pdfRef = useRef<PdfReaderHandle>(null)
 
-  const { report: reportPosition, exit } = useReadingPosition({
+  const session = useReadingSession({
     bookId: book.id,
+    saved: {
+      progress: book.progress,
+      at: initialPage ? { kind: "page", page: initialPage } : null,
+    },
   })
+  const percent = session.position.progress
 
   // This shell's own annotations query, for the notes panel. Not one
   // hoisted above both shells: a PDF has no highlight overlay, but the
@@ -633,16 +593,9 @@ function PdfReaderShell({ book }: { book: BookDetail }) {
 
   const deleteAnnotationMut = useApiMutation(deleteAnnotation)
 
-  // Null until the reader has reported a position; the module's
-  // bookmark treats null as a no-op (#351).
-  const bookmarkLocator: Locator | null = pageState
-    ? { kind: "page", page: pageState.current }
-    : null
-
   const onPdfProgress = (p: PdfProgress) => {
-    setPercent(p.percent)
     setPageState({ current: p.page, total: p.totalPages })
-    reportPosition(p.percent, { kind: "page", page: p.page })
+    session.report(p.percent, { kind: "page", page: p.page })
   }
 
   // Derived labels. Both are empty-ish until the document reports its
@@ -654,7 +607,7 @@ function PdfReaderShell({ book }: { book: BookDetail }) {
     <ReaderContainer background="var(--color-paper-0)">
       <CollapsibleChrome visible={shell.chromeVisible}>
         <ReaderShellHeader
-          onExit={exit}
+          onExit={session.exit}
           title={book.title}
           author={book.author}
           positionLabel={`${pageLabel}${totalLabel ? ` / ${totalLabel}` : ""}`}
@@ -669,7 +622,7 @@ function PdfReaderShell({ book }: { book: BookDetail }) {
             <Icon name="aA" size={14} />
           </Button>
           <BookmarkButton
-            locator={bookmarkLocator}
+            locator={session.position.at}
             pending={shell.bookmarkPending}
             onBookmark={shell.bookmark}
           />
@@ -708,15 +661,16 @@ function PdfReaderShell({ book }: { book: BookDetail }) {
             background: "var(--color-paper-2)",
           }}
         >
-          <PdfReader
-            ref={pdfRef}
-            url={`/api/v1/books/${book.id}/file`}
-            initialPage={initialPage}
-            onReady={({ totalPages }) =>
-              setPageState({ current: initialPage ?? 1, total: totalPages })
-            }
-            onProgress={onPdfProgress}
-          />
+          <OpenedBook phase={session.phase}>
+            <PdfReader
+              ref={pdfRef}
+              url={`/api/v1/books/${book.id}/file`}
+              initialPage={initialPage}
+              onReady={session.opened}
+              onProgress={onPdfProgress}
+              onError={session.fail}
+            />
+          </OpenedBook>
         </div>
 
         {shell.openPanel === "type" && <TypePanel />}
@@ -818,8 +772,12 @@ function ComicReaderShell({ book }: { book: BookDetail }) {
   const [total, setTotal] = useState<number>(0)
   const comicRef = useRef<ComicReaderHandle>(null)
 
-  const { report: reportPosition, exit } = useReadingPosition({
+  const session = useReadingSession({
     bookId: book.id,
+    saved: {
+      progress: book.progress,
+      at: humanPage ? { kind: "page", page: humanPage } : null,
+    },
   })
 
   const onComicProgress = (p: ComicProgress) => {
@@ -827,16 +785,14 @@ function ComicReaderShell({ book }: { book: BookDetail }) {
     setTotal(p.totalPages)
     // +1 because this reader's page model is 0-indexed and a stored
     // locator carries the human page number (`lib/locator`).
-    reportPosition(p.percent, { kind: "page", page: p.page + 1 })
+    session.report(p.percent, { kind: "page", page: p.page + 1 })
   }
-
-  const percent = total <= 1 ? 1 : page / Math.max(1, total - 1)
 
   return (
     <ReaderContainer background="var(--color-paper-2)">
       <CollapsibleChrome visible={shell.chromeVisible}>
         <ReaderShellHeader
-          onExit={exit}
+          onExit={session.exit}
           title={book.title}
           author={book.author}
           positionLabel={`p.${page + 1}${total > 0 ? ` / p.${total}` : ""}`}
@@ -869,9 +825,7 @@ function ComicReaderShell({ book }: { book: BookDetail }) {
             </Button>
           </div>
           <BookmarkButton
-            // Never null: the comic shell resumes to a page before it
-            // mounts the reader, so there is always a page to point at.
-            locator={{ kind: "page", page: page + 1 }}
+            locator={session.position.at}
             pending={shell.bookmarkPending}
             onBookmark={shell.bookmark}
           />
@@ -886,14 +840,20 @@ function ComicReaderShell({ book }: { book: BookDetail }) {
         onDoubleClick={shell.toggleChrome}
         style={{ flex: 1, position: "relative", overflow: "hidden" }}
       >
-        <ComicReader
-          ref={comicRef}
-          bookId={book.id}
-          initialPage={initialPage}
-          fitMode={fitMode}
-          onReady={({ totalPages }) => setTotal(totalPages)}
-          onProgress={onComicProgress}
-        />
+        <OpenedBook phase={session.phase}>
+          <ComicReader
+            ref={comicRef}
+            bookId={book.id}
+            initialPage={initialPage}
+            fitMode={fitMode}
+            onReady={({ totalPages }) => {
+              setTotal(totalPages)
+              session.opened()
+            }}
+            onProgress={onComicProgress}
+            onError={session.fail}
+          />
+        </OpenedBook>
       </div>
 
       {/* Outside the collapsible chrome by the module's rule (#351). */}
@@ -904,7 +864,7 @@ function ComicReaderShell({ book }: { book: BookDetail }) {
         rightLabel={total > 0 ? `p.${total}` : "—"}
       >
         <ProgressBar
-          value={percent}
+          value={session.position.progress}
           label="Page progress"
           onSeek={
             total > 0
@@ -948,7 +908,8 @@ function AudioReaderShell({
   // currencies until the alignment map bridges them. Reading the shared
   // field is what lost the listener's place on every Read → Listen →
   // Read round trip (#200); `lib/resume` is where that split lives now.
-  const initialSeconds = resumeSeconds(book) ?? 0
+  const resumed = resumeSeconds(book)
+  const initialSeconds = resumed ?? 0
 
   const [seconds, setSeconds] = useState(initialSeconds)
   const [duration, setDuration] = useState(book.durationSeconds ?? 0)
@@ -958,27 +919,30 @@ function AudioReaderShell({
   const shell = useReaderShell(book.id)
   const audioRef = useRef<AudioReaderHandle>(null)
 
-  const {
-    report: reportPosition,
-    settle: settlePosition,
-    exit,
-  } = useReadingPosition({
+  const session = useReadingSession({
     bookId: book.id,
+    saved: {
+      // A book's progress is shared by its two Renditions. A narration
+      // nobody has started is at its beginning however far the text was
+      // read, or the bar would say 80% beside a clock at 0:00.
+      progress: resumed === undefined ? 0 : book.progress,
+      // Never null: zero seconds is a real position rather than "not
+      // open yet".
+      at: { kind: "time", seconds: initialSeconds },
+    },
     debounceMs: CONTINUOUS_DEBOUNCE_MS,
   })
 
   const onAudioProgress = (p: AudioProgress) => {
     setSeconds(p.seconds)
     setDuration(p.duration)
-    reportPosition(p.percent, { kind: "time", seconds: p.seconds })
+    session.report(p.percent, { kind: "time", seconds: p.seconds })
   }
 
   // No optimistic state update and no settle here: toggling the element makes
   // it fire play/pause, and onPlayingChange owns both. Keeping one path means
   // an in-page press and a headphone press behave identically.
   const togglePlay = () => audioRef.current?.toggle()
-
-  const percent = duration > 0 ? seconds / duration : 0
 
   return (
     <ReaderContainer background="var(--color-paper-1)">
@@ -988,7 +952,7 @@ function AudioReaderShell({
           preserved by comment. The transport below stays put; hiding
           chrome hides only this header, the module's rule. */}
       <CollapsibleChrome visible={shell.chromeVisible}>
-        <ReaderShellHeader onExit={exit} onHideChrome={shell.hideChrome}>
+        <ReaderShellHeader onExit={session.exit} onHideChrome={shell.hideChrome}>
           <Button
             variant={shell.openPanel === "chapters" ? "default" : "ghost"}
             size="icon-sm"
@@ -1000,9 +964,7 @@ function AudioReaderShell({
             <Icon name="contents" size={14} />
           </Button>
           <BookmarkButton
-            // Never null: playback position starts at the resume offset, so
-            // zero seconds is a real position rather than "not open yet".
-            locator={{ kind: "time", seconds }}
+            locator={session.position.at}
             pending={shell.bookmarkPending}
             onBookmark={shell.bookmark}
           />
@@ -1018,225 +980,228 @@ function AudioReaderShell({
           padding: 32,
           gap: 32,
           overflow: "auto",
+          position: "relative",
         }}
       >
-        {/* Cover */}
-        <div
-          style={{
-            width: 280,
-            height: 280,
-            background: book.hasCover
-              ? `var(--color-paper-3) url(/api/v1/books/${book.id}/cover) center / cover no-repeat`
-              : "var(--color-paper-3)",
-            borderRadius: 6,
-            boxShadow: "0 12px 36px -8px oklch(0.2 0.02 60 / 0.32)",
-            flexShrink: 0,
-          }}
-        />
+        <OpenedBook phase={session.phase}>
+          {/* Cover */}
+          <div
+            style={{
+              width: 280,
+              height: 280,
+              background: book.hasCover
+                ? `var(--color-paper-3) url(/api/v1/books/${book.id}/cover) center / cover no-repeat`
+                : "var(--color-paper-3)",
+              borderRadius: 6,
+              boxShadow: "0 12px 36px -8px oklch(0.2 0.02 60 / 0.32)",
+              flexShrink: 0,
+            }}
+          />
 
-        {/* Title block + transport + chapter list */}
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: 14,
-            maxWidth: 480,
-            width: "100%",
-          }}
-        >
-          <div>
-            <div
-              style={{
-                fontSize: 24,
-                fontStyle: "italic",
-                fontWeight: 500,
-                lineHeight: 1.2,
-              }}
-            >
-              {book.title}
-            </div>
-            <div className="t-small" style={{ marginTop: 4 }}>
-              {book.author}
-              {book.narrator && book.narrator !== book.author
-                ? ` · narr. ${book.narrator}`
-                : ""}
-            </div>
-            {chapterIndex >= 0 && book.chapters?.[chapterIndex] && (
-              <div
-                className="t-micro"
-                style={{ marginTop: 6, fontStyle: "italic" }}
-              >
-                {book.chapters[chapterIndex].title}
-              </div>
-            )}
-          </div>
-
-          {/* Big transport row: skip back, play/pause, skip forward, rate. */}
+          {/* Title block + transport + chapter list */}
           <div
             style={{
               display: "flex",
-              alignItems: "center",
+              flexDirection: "column",
               gap: 14,
-              padding: "8px 0",
+              maxWidth: 480,
+              width: "100%",
             }}
           >
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => audioRef.current?.skip(-15)}
-              title="Back 15s"
-              aria-label="Back 15 seconds"
-            >
-              <Icon name="chevron-left" size={16} />
-            </Button>
-            <Button
-              variant="default"
-              size="lg"
-              onClick={togglePlay}
-              aria-label={playing ? "Pause" : "Play"}
-              style={{ minWidth: 72 }}
-            >
-              <Icon name={playing ? "pause" : "play"} size={18} />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => audioRef.current?.skip(30)}
-              title="Forward 30s"
-              aria-label="Forward 30 seconds"
-            >
-              <Icon name="chevron-right" size={16} />
-            </Button>
-            <div style={{ flex: 1 }} />
-            <select
-              value={rate}
-              onChange={(e) => {
-                const r = Number.parseFloat(e.target.value)
-                setRate(r)
-                audioRef.current?.setRate(r)
-              }}
-              className="mono"
-              style={{
-                fontSize: 12,
-                padding: "4px 8px",
-                background: "var(--color-paper-0)",
-                border: "1px solid var(--color-ink-3)",
-                borderRadius: 2,
-              }}
-            >
-              {[0.75, 1, 1.25, 1.5, 1.75, 2].map((r) => (
-                <option key={r} value={r}>
-                  {r}×
-                </option>
-              ))}
-            </select>
-          </div>
+            <div>
+              <div
+                style={{
+                  fontSize: 24,
+                  fontStyle: "italic",
+                  fontWeight: 500,
+                  lineHeight: 1.2,
+                }}
+              >
+                {book.title}
+              </div>
+              <div className="t-small" style={{ marginTop: 4 }}>
+                {book.author}
+                {book.narrator && book.narrator !== book.author
+                  ? ` · narr. ${book.narrator}`
+                  : ""}
+              </div>
+              {chapterIndex >= 0 && book.chapters?.[chapterIndex] && (
+                <div
+                  className="t-micro"
+                  style={{ marginTop: 6, fontStyle: "italic" }}
+                >
+                  {book.chapters[chapterIndex].title}
+                </div>
+              )}
+            </div>
 
-          {/* Scrubber */}
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <span
-              className="mono"
-              style={{
-                fontSize: 11,
-                color: "var(--color-ink-3)",
-                minWidth: 50,
-              }}
-            >
-              {formatHMS(seconds)}
-            </span>
-            <ProgressBar
-              value={percent}
-              label="Listening progress"
-              onSeek={
-                duration > 0
-                  ? (fraction) =>
-                      audioRef.current?.seekTo(
-                        Math.max(0, Math.min(duration, fraction * duration))
-                      )
-                  : undefined
-              }
-            >
-              {/* Chapter tick marks — the one bar with children. */}
-              {book.chapters?.map((c, i) => {
-                if (duration <= 0) return null
-                const left = (c.startS / duration) * 100
-                if (left < 0 || left > 100) return null
-                return (
-                  <div
-                    // eslint-disable-next-line react/no-array-index-key -- markers are positioned from a derived percentage — the index is the marker
-                    key={i}
-                    style={{
-                      position: "absolute",
-                      top: -2,
-                      left: `${left}%`,
-                      width: 1,
-                      height: 8,
-                      background: "var(--color-ink-3)",
-                      opacity: 0.4,
-                    }}
-                  />
-                )
-              })}
-            </ProgressBar>
-            <span
-              className="mono"
-              style={{
-                fontSize: 11,
-                color: "var(--color-ink-3)",
-                minWidth: 50,
-              }}
-            >
-              {formatHMS(duration)}
-            </span>
-          </div>
-
-          {shell.openPanel === "chapters" && book.chapters && book.chapters.length > 0 && (
+            {/* Big transport row: skip back, play/pause, skip forward, rate. */}
             <div
               style={{
-                marginTop: 8,
-                background: "var(--color-paper-0)",
-                border: "1px solid var(--color-rule-soft)",
-                borderRadius: 3,
-                maxHeight: 240,
-                overflow: "auto",
+                display: "flex",
+                alignItems: "center",
+                gap: 14,
+                padding: "8px 0",
               }}
             >
-              {book.chapters.map((c, i) => (
-                <button
-                  key={c.startS}
-                  onClick={() => audioRef.current?.seekTo(c.startS)}
-                  style={{
-                    display: "block",
-                    width: "100%",
-                    textAlign: "left",
-                    padding: "6px 12px",
-                    border: "none",
-                    background:
-                      i === chapterIndex
-                        ? "var(--color-paper-2)"
-                        : "transparent",
-                    fontFamily: "var(--font-serif)",
-                    fontSize: 13,
-                    color: "var(--color-ink-2)",
-                    cursor: "pointer",
-                  }}
-                >
-                  <span
-                    className="mono"
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => audioRef.current?.skip(-15)}
+                title="Back 15s"
+                aria-label="Back 15 seconds"
+              >
+                <Icon name="chevron-left" size={16} />
+              </Button>
+              <Button
+                variant="default"
+                size="lg"
+                onClick={togglePlay}
+                aria-label={playing ? "Pause" : "Play"}
+                style={{ minWidth: 72 }}
+              >
+                <Icon name={playing ? "pause" : "play"} size={18} />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => audioRef.current?.skip(30)}
+                title="Forward 30s"
+                aria-label="Forward 30 seconds"
+              >
+                <Icon name="chevron-right" size={16} />
+              </Button>
+              <div style={{ flex: 1 }} />
+              <select
+                value={rate}
+                onChange={(e) => {
+                  const r = Number.parseFloat(e.target.value)
+                  setRate(r)
+                  audioRef.current?.setRate(r)
+                }}
+                className="mono"
+                style={{
+                  fontSize: 12,
+                  padding: "4px 8px",
+                  background: "var(--color-paper-0)",
+                  border: "1px solid var(--color-ink-3)",
+                  borderRadius: 2,
+                }}
+              >
+                {[0.75, 1, 1.25, 1.5, 1.75, 2].map((r) => (
+                  <option key={r} value={r}>
+                    {r}×
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Scrubber */}
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <span
+                className="mono"
+                style={{
+                  fontSize: 11,
+                  color: "var(--color-ink-3)",
+                  minWidth: 50,
+                }}
+              >
+                {formatHMS(seconds)}
+              </span>
+              <ProgressBar
+                value={session.position.progress}
+                label="Listening progress"
+                onSeek={
+                  duration > 0
+                    ? (fraction) =>
+                        audioRef.current?.seekTo(
+                          Math.max(0, Math.min(duration, fraction * duration))
+                        )
+                    : undefined
+                }
+              >
+                {/* Chapter tick marks — the one bar with children. */}
+                {book.chapters?.map((c, i) => {
+                  if (duration <= 0) return null
+                  const left = (c.startS / duration) * 100
+                  if (left < 0 || left > 100) return null
+                  return (
+                    <div
+                      // eslint-disable-next-line react/no-array-index-key -- markers are positioned from a derived percentage — the index is the marker
+                      key={i}
+                      style={{
+                        position: "absolute",
+                        top: -2,
+                        left: `${left}%`,
+                        width: 1,
+                        height: 8,
+                        background: "var(--color-ink-3)",
+                        opacity: 0.4,
+                      }}
+                    />
+                  )
+                })}
+              </ProgressBar>
+              <span
+                className="mono"
+                style={{
+                  fontSize: 11,
+                  color: "var(--color-ink-3)",
+                  minWidth: 50,
+                }}
+              >
+                {formatHMS(duration)}
+              </span>
+            </div>
+
+            {shell.openPanel === "chapters" && book.chapters && book.chapters.length > 0 && (
+              <div
+                style={{
+                  marginTop: 8,
+                  background: "var(--color-paper-0)",
+                  border: "1px solid var(--color-rule-soft)",
+                  borderRadius: 3,
+                  maxHeight: 240,
+                  overflow: "auto",
+                }}
+              >
+                {book.chapters.map((c, i) => (
+                  <button
+                    key={c.startS}
+                    onClick={() => audioRef.current?.seekTo(c.startS)}
                     style={{
-                      marginRight: 10,
-                      fontSize: 10.5,
-                      color: "var(--color-ink-3)",
+                      display: "block",
+                      width: "100%",
+                      textAlign: "left",
+                      padding: "6px 12px",
+                      border: "none",
+                      background:
+                        i === chapterIndex
+                          ? "var(--color-paper-2)"
+                          : "transparent",
+                      fontFamily: "var(--font-serif)",
+                      fontSize: 13,
+                      color: "var(--color-ink-2)",
+                      cursor: "pointer",
                     }}
                   >
-                    {formatHMS(c.startS)}
-                  </span>
-                  {c.title}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+                    <span
+                      className="mono"
+                      style={{
+                        marginRight: 10,
+                        fontSize: 10.5,
+                        color: "var(--color-ink-3)",
+                      }}
+                    >
+                      {formatHMS(c.startS)}
+                    </span>
+                    {c.title}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </OpenedBook>
       </div>
 
       <AudioReader
@@ -1250,7 +1215,10 @@ function AudioReaderShell({
         artworkURL={
           book.hasCover ? `/api/v1/books/${book.id}/cover` : undefined
         }
-        onReady={({ duration: d }) => setDuration(d)}
+        onReady={({ duration: d }) => {
+          setDuration(d)
+          session.opened()
+        }}
         onProgress={onAudioProgress}
         onChapterChange={(i) => setChapterIndex(i)}
         // Play state comes from the element, never from whoever pressed the
@@ -1261,8 +1229,9 @@ function AudioReaderShell({
         onPlayingChange={(v) => {
           setPlaying(v)
           // Pausing from anywhere is the end of a listening session.
-          if (!v) settlePosition()
+          if (!v) session.settle()
         }}
+        onError={session.fail}
       />
 
       {!shell.chromeVisible && (

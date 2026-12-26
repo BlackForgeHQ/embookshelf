@@ -41,6 +41,8 @@ type Props = {
   // started or stopped from outside the page — a headphone button, the lock
   // screen, a media key, or the browser pausing us — still reaches the shell.
   onPlayingChange?: (playing: boolean) => void
+  // The media itself failed. A refused play() is not that — the browser's
+  // autoplay policy or a quick pause rejects it, and the book is fine.
   onError?: (err: unknown) => void
 }
 
@@ -85,13 +87,13 @@ export const AudioReader = forwardRef<AudioReaderHandle, Props>(
       ref,
       () => ({
         play: () => {
-          void audioRef.current?.play().catch((err) => onError?.(err))
+          void audioRef.current?.play().catch(() => undefined)
         },
         pause: () => audioRef.current?.pause(),
         toggle: () => {
           const a = audioRef.current
           if (!a) return
-          if (a.paused) void a.play().catch((err) => onError?.(err))
+          if (a.paused) void a.play().catch(() => undefined)
           else a.pause()
         },
         seekTo: (seconds: number) => {
@@ -114,7 +116,6 @@ export const AudioReader = forwardRef<AudioReaderHandle, Props>(
           a.playbackRate = rate
         },
       }),
-      // eslint-disable-next-line react-hooks/exhaustive-deps -- the handle closes over refs rather than values, so rebuilding it on every dep change would churn the identity the parent holds
       [duration]
     )
 
