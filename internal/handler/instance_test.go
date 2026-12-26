@@ -127,5 +127,8 @@ func TestInstanceInfoSurvivesProbeFailure(t *testing.T) {
 type stubQueue struct{}
 
 func (stubQueue) Enqueue(context.Context, jobs.Args) error { return nil }
-func (stubQueue) Start(context.Context) error              { return nil }
-func (stubQueue) Stop(context.Context) error               { return nil }
+func (stubQueue) Status(context.Context, jobs.Args) (jobs.Status, error) {
+	return jobs.Status{}, nil
+}
+func (stubQueue) Start(context.Context) error { return nil }
+func (stubQueue) Stop(context.Context) error  { return nil }

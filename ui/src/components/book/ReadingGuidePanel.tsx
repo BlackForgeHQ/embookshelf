@@ -1,8 +1,8 @@
 import { useState } from "react"
 
 import type { ApiError } from "@/api/client"
-import type { ReadingGuide } from "@/api/guides"
-import { artifactView, pollWhileMoving } from "@/lib/artifactRun"
+import type { BookGuide, ReadingGuide } from "@/api/guides"
+import { artifactView, pollWhile, pollWhileMoving } from "@/lib/artifactRun"
 import { bookGuideQuery, generateBookGuide, saveBookGuide } from "@/api/guides"
 import { bookMarkdownQuery } from "@/api/markdown"
 import { useApiMutation } from "@/api/mutation"
@@ -46,7 +46,12 @@ export function ReadingGuidePanel({
 }) {
   const viewer = useViewer()
 
-  const guide = useApiQuery(bookGuideQuery(bookId))
+  // guide.updated announces a finished guide; the poll is for a try that
+  // fails, which announces nothing.
+  const guide = useApiQuery(
+    bookGuideQuery(bookId),
+    pollWhile<BookGuide>((d) => d?.generating === true)
+  )
 
   // A Convertible-format book's guide feeds on its Markdown rendition
   // (ADR-0033), so this panel is where a conversion that failed after
@@ -87,7 +92,13 @@ export function ReadingGuidePanel({
     return <p className="t-small">Loading…</p>
   }
 
-  const g = guide.data
+  const g = guide.data?.guide
+  const generating = guide.data?.generating === true
+  const guideFailed = guide.data?.error && (
+    <p className="t-small" style={{ color: "var(--color-accent-ink)" }}>
+      The last try failed: {guide.data.error}
+    </p>
+  )
 
   const mdView = artifactView(markdown.data)
   // Verbatim, per the loud-failure rule: the worker's words are the thing
@@ -126,6 +137,14 @@ export function ReadingGuidePanel({
     )
   }
 
+  if (!g && generating) {
+    return (
+      <p className="t-small">
+        Writing the reading guide. This can take a minute.
+      </p>
+    )
+  }
+
   if (!g) {
     if (!viewer.isAdmin) {
       return (
@@ -142,6 +161,7 @@ export function ReadingGuidePanel({
           No reading guide yet. Generating one asks a language model what this
           book is about, who it suits, and who should skip it.
         </p>
+        {guideFailed}
         <div>
           <Button
             variant="outline"
@@ -223,6 +243,7 @@ export function ReadingGuidePanel({
       {/* Regenerate reads a new conversion, so say when that one failed:
           the guide above is still the old one. */}
       {viewer.isAdmin && !editing && conversionFailed}
+      {!editing && guideFailed}
       {viewer.isAdmin && !editing && (
         <div style={{ display: "flex", gap: 8 }}>
           <Button
@@ -238,10 +259,10 @@ export function ReadingGuidePanel({
           <Button
             variant="ghost"
             size="sm"
-            disabled={generateMut.isPending}
+            disabled={generateMut.isPending || generating}
             onClick={() => generateMut.mutate(bookId)}
           >
-            Regenerate
+            {generating ? "Writing a new guide…" : "Regenerate"}
           </Button>
         </div>
       )}
