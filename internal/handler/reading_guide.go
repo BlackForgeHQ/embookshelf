@@ -12,10 +12,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/blackforge/embookshelf/internal/auth"
 	"github.com/blackforge/embookshelf/internal/jobs"
 	"github.com/blackforge/embookshelf/internal/llm"
 	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/repo"
+	"github.com/blackforge/embookshelf/internal/service"
 )
 
 // readingGuideStore is the slice of BookReadingGuideRepo the book-scoped
@@ -69,19 +71,54 @@ func toReadingGuideDTO(g model.ReadingGuide) readingGuideDTO {
 	}
 }
 
-// BookGuideGet returns a book's reading guide. 404 when none has been
-// generated — distinct from an empty one, which cannot be stored.
+// bookGuideDTO is a book's guide and the one on its way, if any. A guide
+// has no tracking row, so its queue job is what says so.
+type bookGuideDTO struct {
+	Guide *readingGuideDTO `json:"guide"`
+	// Generating: a job is queued, running, or waiting for the book's text.
+	Generating bool `json:"generating"`
+	// Error is why the last try failed, while the job waits for the next.
+	// Admins only: it can name the model's endpoint.
+	Error string `json:"error,omitempty"`
+}
+
+// BookGuideGet returns a book's reading guide. 404 when there is none and
+// none is on its way — distinct from an empty one, which cannot be stored.
 func (h *Handler) BookGuideGet(c *gin.Context, s bookScope) {
 	h.renditionStatus(c, renditionStatusSpec{
 		available:      h.guides != nil,
 		unavailableMsg: guidesUnavailableMsg,
 		readOp:         "load reading guide",
 		load: func(ctx context.Context) (any, error) {
+			// The job first: one that finishes between the two reads then
+			// shows as still generating for one more poll. The other way
+			// round it would show as no guide and none coming.
+			var job jobs.Status
+			if h.queue != nil {
+				var err error
+				job, err = h.queue.Status(ctx, jobs.ReadingGuideArgs{BookID: s.Book.ID})
+				if err != nil {
+					return nil, err
+				}
+			}
+			var dto bookGuideDTO
 			g, err := h.guides.GetByBookID(ctx, s.Book.ID)
-			if err != nil {
+			switch {
+			case err == nil:
+				guide := toReadingGuideDTO(g)
+				dto.Guide = &guide
+			case !job.Active || !errors.Is(err, repo.ErrNotFound):
 				return nil, err
 			}
-			return gin.H{"guide": toReadingGuideDTO(g)}, nil
+			// Waiting for the conversion is recorded as a failed try, and
+			// is not one.
+			failed := job.LastError != "" && !strings.Contains(job.LastError, service.ErrRenditionPending.Error())
+			dto.Generating = job.Active && !failed
+			if u := auth.UserFromContext(ctx); failed && u != nil && u.Role == model.RoleAdmin {
+				// The job names the book for the log; the page is the book.
+				dto.Error = strings.TrimPrefix(job.LastError, "generate guide for "+s.Book.ID+": ")
+			}
+			return dto, nil
 		},
 		noneMsg: "no reading guide for this book yet",
 	})

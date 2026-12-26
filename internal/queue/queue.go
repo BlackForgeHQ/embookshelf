@@ -8,13 +8,16 @@ package queue
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivermigrate"
+	"github.com/riverqueue/river/rivertype"
 
 	"github.com/blackforge/embookshelf/internal/coverstore"
 	"github.com/blackforge/embookshelf/internal/db"
@@ -40,7 +43,8 @@ func queueOf(args jobs.Args) string {
 
 // Client is the minimal surface the rest of the app uses. One Enqueue
 // for every job type — the kind travels with the payload, so adding a
-// job does not widen this interface.
+// job does not widen this interface. Status answers for the job queued
+// with exactly these args.
 //
 // Start is separate from New: the composition root needs a moment
 // between the two to resolve every late-bound enqueuer (jobs.Deferred
@@ -50,6 +54,7 @@ func queueOf(args jobs.Args) string {
 // `running` by a killed process after a timeout (default 1h).
 type Client interface {
 	Enqueue(ctx context.Context, args jobs.Args) error
+	Status(ctx context.Context, args jobs.Args) (jobs.Status, error)
 	Start(ctx context.Context) error
 	Stop(ctx context.Context) error
 }
@@ -165,9 +170,87 @@ func newRiver(ctx context.Context, d *db.DB, deps Deps) (*RiverClient, error) {
 // Enqueue inserts a job. River derives the kind from the args type, so
 // any registered jobs.Args works without a per-job method here; the queue
 // comes from the payload too, via the optional jobs.Queued interface.
+//
+// A jobs.Exclusive job already on its way is not queued again but run now:
+// a job that failed can be sleeping for an hour, and whoever asks again
+// may have just fixed the reason.
 func (r *RiverClient) Enqueue(ctx context.Context, args jobs.Args) error {
-	_, err := r.c.Insert(ctx, args, &river.InsertOpts{Queue: queueOf(args)})
+	opts := &river.InsertOpts{Queue: queueOf(args)}
+	if _, ok := args.(jobs.Exclusive); ok {
+		opts.UniqueOpts = river.UniqueOpts{ByArgs: true, ByState: unfinished}
+	}
+	res, err := r.c.Insert(ctx, args, opts)
+	if err != nil || !res.UniqueSkippedAsDuplicate {
+		return err
+	}
+	return runNow(ctx, r.c, res.Job)
+}
+
+// Status reports how the job queued for these args is doing.
+func (r *RiverClient) Status(ctx context.Context, args jobs.Args) (jobs.Status, error) {
+	job, err := unfinishedJob(ctx, r.c, args)
+	if err != nil || job == nil {
+		return jobs.Status{}, err
+	}
+	st := jobs.Status{Active: true}
+	if n := len(job.Errors); n > 0 && job.State == rivertype.JobStateRetryable {
+		st.LastError = job.Errors[n-1].Error
+	}
+	return st, nil
+}
+
+// unfinished is every state a job can still run from.
+var unfinished = []rivertype.JobState{
+	rivertype.JobStateAvailable,
+	rivertype.JobStatePending,
+	rivertype.JobStateRetryable,
+	rivertype.JobStateRunning,
+	rivertype.JobStateScheduled,
+}
+
+// unfinishedJob finds the job queued for these args, nil when there is
+// none left to finish.
+func unfinishedJob(ctx context.Context, c *river.Client[pgx.Tx], args jobs.Args) (*rivertype.JobRow, error) {
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		return nil, fmt.Errorf("encode %s args: %w", args.Kind(), err)
+	}
+	res, err := c.JobList(ctx, river.NewJobListParams().
+		Kinds(args.Kind()).
+		States(unfinished...).
+		Where("args @> @args::jsonb", river.NamedArgs{"args": string(encoded)}).
+		First(1))
+	if err != nil {
+		return nil, fmt.Errorf("find %s job: %w", args.Kind(), err)
+	}
+	if len(res.Jobs) == 0 {
+		return nil, nil
+	}
+	return res.Jobs[0], nil
+}
+
+// runNow brings a waiting job forward. A running one is left alone: by the
+// time the retry lands it may have finished, and would run again.
+func runNow(ctx context.Context, c *river.Client[pgx.Tx], job *rivertype.JobRow) error {
+	if job.State == rivertype.JobStateRunning {
+		return nil
+	}
+	_, err := c.JobRetry(ctx, job.ID)
 	return err
+}
+
+// wake runs the jobs that were waiting for the calling worker's result.
+// Best effort: a job it misses still has its own retry.
+func wake(ctx context.Context, c *river.Client[pgx.Tx], waiting ...jobs.Args) {
+	for _, args := range waiting {
+		job, err := unfinishedJob(ctx, c, args)
+		if err == nil && job != nil {
+			err = runNow(ctx, c, job)
+		}
+		if err != nil {
+			slog.Warn("queue: wake waiting job", "kind", args.Kind(), "err", err)
+		}
+	}
 }
 
 // Start begins polling and draining jobs. Separate from New so the

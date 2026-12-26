@@ -22,15 +22,24 @@ export type ReadingGuide = {
 
 export const bookGuideQueryKey = (id: string) => ["book-guide", id] as const
 
-// fetchBookGuide resolves to null when no guide exists yet. The server
-// answers 404 for that, which is a normal state rather than an error —
-// most books have no guide until someone asks for one.
-export async function fetchBookGuide(id: string): Promise<ReadingGuide | null> {
+// Mirrors bookGuideDTO: a book's guide, and the one on its way.
+export type BookGuide = {
+  guide: ReadingGuide | null
+  // Queued, being written, or waiting for the book's text.
+  generating: boolean
+  // Why the last try failed, until the next one starts. Admins only.
+  error?: string
+}
+
+// fetchBookGuide answers "none, none coming" for a 404, which is a normal
+// state rather than an error — most books have no guide until someone
+// asks for one.
+export async function fetchBookGuide(id: string): Promise<BookGuide> {
   try {
-    const res = await api<{ guide: ReadingGuide }>(`/api/v1/books/${id}/guide`)
-    return res.guide
+    return await api<BookGuide>(`/api/v1/books/${id}/guide`)
   } catch (err) {
-    if ((err as { status?: number }).status === 404) return null
+    if ((err as { status?: number }).status === 404)
+      return { guide: null, generating: false }
     throw err
   }
 }

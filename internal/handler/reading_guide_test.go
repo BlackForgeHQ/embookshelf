@@ -17,6 +17,7 @@ import (
 	"github.com/blackforge/embookshelf/internal/jobs"
 	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/repo"
+	"github.com/blackforge/embookshelf/internal/service"
 )
 
 // fakeReadingGuideStore is the readingGuideStore fake: get-by-book and
@@ -160,6 +161,57 @@ func TestBookGuideGetIsNotFoundForAVirginBook(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "no reading guide for this book yet") {
 		t.Errorf("body = %s", rec.Body.String())
+	}
+}
+
+// statusQueue answers one job status for every book.
+type statusQueue struct {
+	stubQueue
+	status jobs.Status
+}
+
+func (q statusQueue) Status(context.Context, jobs.Args) (jobs.Status, error) { return q.status, nil }
+
+// TestBookGuideGetSaysOneIsOnItsWay — a guide has no tracking row, so its
+// job is what tells the panel to wait rather than offer another.
+func TestBookGuideGetSaysOneIsOnItsWay(t *testing.T) {
+	waiting := "generate guide for b1: " + service.ErrRenditionPending.Error()
+	cases := map[string]struct {
+		job        jobs.Status
+		stored     bool
+		role       model.Role
+		status     int
+		generating bool
+		err        string
+	}{
+		"none coming":               {role: model.RoleAdmin, status: http.StatusNotFound},
+		"first one":                 {job: jobs.Status{Active: true}, role: model.RoleUser, status: http.StatusOK, generating: true},
+		"replacing one":             {job: jobs.Status{Active: true}, stored: true, role: model.RoleAdmin, status: http.StatusOK, generating: true},
+		"waiting for the text":      {job: jobs.Status{Active: true, LastError: waiting}, role: model.RoleAdmin, status: http.StatusOK, generating: true},
+		"last try failed":           {job: jobs.Status{Active: true, LastError: "generate guide for b1: llm: 401"}, role: model.RoleAdmin, status: http.StatusOK, err: "llm: 401"},
+		"last try failed, a reader": {job: jobs.Status{Active: true, LastError: "llm: 401"}, role: model.RoleUser, status: http.StatusOK},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := &Handler{guides: &fakeReadingGuideStore{missing: !tc.stored}, queue: statusQueue{status: tc.job}}
+			c, rec := guideCtx(t, http.MethodGet, "/api/v1/books/b1/guide", "")
+			c.Request = c.Request.WithContext(auth.WithUser(c.Request.Context(), &model.User{Role: tc.role}))
+			h.BookGuideGet(c, bookScope{UserID: "u1", Book: model.Book{ID: "b1"}})
+
+			if httpStatus(c, rec) != tc.status {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tc.status, rec.Body.String())
+			}
+			if tc.status != http.StatusOK {
+				return
+			}
+			var got bookGuideDTO
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if (got.Guide != nil) != tc.stored || got.Generating != tc.generating || got.Error != tc.err {
+				t.Errorf("answered %s", rec.Body.String())
+			}
+		})
 	}
 }
 

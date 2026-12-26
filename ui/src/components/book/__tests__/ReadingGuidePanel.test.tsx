@@ -17,9 +17,13 @@ function reply(status: number, body: unknown) {
 
 let markdownReply: unknown = { state: "none", stale: false }
 let guideReply: unknown = null
+let generating = false
+let guideError: string | undefined
 
 beforeEach(() => {
   guideReply = null
+  generating = false
+  guideError = undefined
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     if (url === "/api/v1/books/b1/guide" && init?.method === "POST") {
@@ -27,8 +31,8 @@ beforeEach(() => {
     }
     if (url === "/api/v1/books/b1/guide") {
       return Promise.resolve(
-        guideReply
-          ? reply(200, { guide: guideReply })
+        guideReply || generating || guideError
+          ? reply(200, { guide: guideReply, generating, error: guideError })
           : reply(404, { error: "not found" })
       )
     }
@@ -46,6 +50,18 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
 })
+
+const sandGuide = {
+  about: "Sand.",
+  audience: "",
+  notFor: "",
+  problems: "",
+  sourceKind: "full_text",
+  model: "m",
+  language: "en",
+  generatedAt: "2026-01-01T00:00:00Z",
+  editedByUser: false,
+}
 
 function renderPanel(format: string) {
   const client = new QueryClient({
@@ -145,17 +161,7 @@ it("follows the conversion that Generate starts", async () => {
 // Regenerate converts again too, and a guide already on screen must not
 // hide that the conversion failed: the old text would look like the new.
 it("says beside Regenerate that the conversion failed", async () => {
-  guideReply = {
-    about: "Sand.",
-    audience: "",
-    notFor: "",
-    problems: "",
-    sourceKind: "full_text",
-    model: "m",
-    language: "en",
-    generatedAt: "2026-01-01T00:00:00Z",
-    editedByUser: false,
-  }
+  guideReply = sandGuide
   markdownReply = { state: "failed", stale: false, error: "OCR is required" }
   renderPanel("PDF")
   await waitFor(() => {
@@ -164,5 +170,45 @@ it("says beside Regenerate that the conversion failed", async () => {
       screen.getByText("Book text conversion failed: OCR is required")
     ).toBeTruthy()
   })
+  expect(screen.getByText("Sand.")).toBeTruthy()
+})
+
+// The gap between the conversion and the guide: the panel went back to
+// offering Generate, and a second click could pay for a second guide.
+it("waits for a guide that is on its way, and shows why a try failed", async () => {
+  vi.useFakeTimers()
+  try {
+    markdownReply = { state: "ready", stale: false }
+    generating = true
+    renderPanel("PDF")
+    await vi.waitFor(() => {
+      expect(screen.getByText(/Writing the reading guide/)).toBeTruthy()
+    })
+    expect(screen.queryByRole("button")).toBeNull()
+
+    generating = false
+    guideError = "llm: 401 Unauthorized"
+    await vi.advanceTimersByTimeAsync(5000)
+    await vi.waitFor(() => {
+      expect(
+        screen.getByText("The last try failed: llm: 401 Unauthorized")
+      ).toBeTruthy()
+      expect(
+        screen.getByRole("button", { name: /Generate reading guide/ })
+      ).toBeTruthy()
+    })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it("does not offer to regenerate a guide already being rewritten", async () => {
+  guideReply = sandGuide
+  generating = true
+  renderPanel("EPUB")
+  const button = await screen.findByRole("button", {
+    name: /Writing a new guide/,
+  })
+  expect((button as HTMLButtonElement).disabled).toBe(true)
   expect(screen.getByText("Sand.")).toBeTruthy()
 })

@@ -78,6 +78,23 @@ type Queued interface {
 	Queue() string
 }
 
+// Exclusive is another optional half of Args: a job that must not be
+// queued a second time while the first has not finished. Asking again
+// runs the waiting one now instead.
+type Exclusive interface {
+	Exclusive()
+}
+
+// Status is how one queued job is doing. The zero value is no job left to
+// finish.
+type Status struct {
+	// Active is true while the job is queued, running, or waiting to try
+	// again.
+	Active bool
+	// LastError is why it is waiting to try again, empty otherwise.
+	LastError string
+}
+
 // Enqueuer hands a job to the worker pool.
 //
 // One method for every job type: the kind travels with the payload, so
@@ -144,6 +161,10 @@ type ReadingGuideArgs struct {
 
 // Kind is the stable job name.
 func (ReadingGuideArgs) Kind() string { return "guide.generate" }
+
+// Exclusive: every guide job is a paid model call, so a second click, or a
+// second bulk run, must not buy the same guide twice.
+func (ReadingGuideArgs) Exclusive() {}
 
 // MarkdownRenditionArgs is the payload for converting one book's file
 // into a Markdown rendition (ADR-0033). BookID only, for the same

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
 	"github.com/blackforge/embookshelf/internal/jobs"
@@ -228,7 +229,15 @@ func registry(deps Deps) []registration {
 			return task.ReadingGuide(ctx, a, readingGuide)
 		}),
 		register(func(ctx context.Context, a jobs.MarkdownRenditionArgs, _ jobs.Attempt) error {
-			return task.MarkdownRendition(ctx, a, markdownRendition)
+			err := task.MarkdownRendition(ctx, a, markdownRendition)
+			if err == nil || errors.Is(err, jobs.ErrDoNotRetry) {
+				// The guide and the EPUB waiting for this text sleep on a
+				// backoff that grew with the conversion: minutes, after a
+				// long one. The outcome is known now, so run them now.
+				wake(ctx, river.ClientFromContext[pgx.Tx](ctx),
+					jobs.ReadingGuideArgs(a), jobs.EpubRenderArgs(a))
+			}
+			return err
 		}),
 		register(func(ctx context.Context, a jobs.EpubRenderArgs, _ jobs.Attempt) error {
 			return task.EpubRender(ctx, a, epubRender)
