@@ -170,12 +170,9 @@ func fb2AuthorName(a fb2Author) string {
 
 // fb2AnnotationText joins the annotation's paragraphs into Metadata's
 // Description field. title-info's <genre> elements are parsed (so a
-// document that has them doesn't fail) but intentionally not persisted
-// anywhere: Metadata/ExtractResult/BookDropItem and the bookdrop_items
-// schema have no genre slot on the BookDrop path for any format, and
-// folding them into another field would be inventing storage for data
-// this ingest path doesn't otherwise carry. A first-class genre/tags
-// field is left to a future issue.
+// document that has them doesn't fail) but intentionally not persisted:
+// they are codes from FB2's own list ("sf_space"), not names a reader
+// would recognise in books.genres, and nothing here translates them.
 func fb2AnnotationText(ti *fb2TitleInfo) string {
 	if ti.Annotation == nil {
 		return ""

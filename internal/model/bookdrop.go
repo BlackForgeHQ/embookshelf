@@ -18,18 +18,17 @@ const (
 
 // BookDropItem mirrors a row in bookdrop_items.
 type BookDropItem struct {
-	ID           string
-	Path         string
-	FileSize     int64
-	Format       string
-	State        BookDropState
-	Progress     int
-	ErrorMsg     string
-	Title        string
-	Author       string
-	Description  string
-	Language     string
-	ISBN         string
+	ID       string
+	Path     string
+	FileSize int64
+	Format   string
+	State    BookDropState
+	Progress int
+	ErrorMsg string
+	// EditableMetadata is what ingest read from the file and its sidecar,
+	// whole: Approve applies it to the book in one step, so a field added
+	// to the editable set cannot be read here and lost there.
+	EditableMetadata
 	HasCover     bool
 	CoverMime    string
 	BookID       *string

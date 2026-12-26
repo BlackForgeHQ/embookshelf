@@ -3,6 +3,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -131,7 +132,7 @@ func (s *BookDropService) BeginProcessing(ctx context.Context, id string) error 
 func (s *BookDropService) RecordMetadata(
 	ctx context.Context,
 	id string,
-	title, author, description, language, isbn string,
+	em model.EditableMetadata,
 	coverBytes []byte,
 	coverMime string,
 ) error {
@@ -146,7 +147,7 @@ func (s *BookDropService) RecordMetadata(
 		coverMime = ""
 	}
 
-	if err := s.bdrop.SetMetadata(ctx, id, title, author, description, language, isbn, hasCover, coverMime); err != nil {
+	if err := s.bdrop.SetMetadata(ctx, id, em, hasCover, coverMime); err != nil {
 		return err
 	}
 	s.broadcast(id)
@@ -242,26 +243,8 @@ func (s *BookDropService) Approve(ctx context.Context, id, libraryID string) (mo
 		return model.Book{}, fmt.Errorf("approve: no placer for library %s", libraryID)
 	}
 
-	book := model.Book{
-		LibraryID:   libraryID,
-		Title:       fallback(item.Title, "Untitled"),
-		Author:      item.Author,
-		Format:      item.Format,
-		Description: item.Description,
-		Path:        item.Path,
-		HasCover:    item.HasCover,
-		CoverMime:   item.CoverMime,
-	}
-	// Route the extractor-supplied ISBN by length: book.ISBN is the
-	// ISBN-13 slot, book.ISBN10 is the 10-digit slot. Mirrors the
-	// length-based routing in enrichment.go so a Calibre PDF whose XMP
-	// only carries an ISBN-10 doesn't pollute the ISBN-13 column.
-	switch len(strings.TrimSpace(item.ISBN)) {
-	case 13:
-		book.ISBN = strings.TrimSpace(item.ISBN)
-	case 10:
-		book.ISBN10 = strings.TrimSpace(item.ISBN)
-	}
+	book := bookFromStaged(item)
+	book.LibraryID = libraryID
 
 	res, perr := handle.Placer.Place(ctx, PlaceSource{
 		Path:   item.Path,
@@ -647,9 +630,18 @@ func (s *BookDropService) broadcast(id string) {
 	_ = s.hub.Publish(sse.BookDropUpdated{ID: id})
 }
 
-func fallback(s, def string) string {
-	if s == "" {
-		return def
+// bookFromStaged is the book an approved item becomes, before it has a
+// library or a place in one. The filename stands in for a missing title
+// here as well as at ingest, because an item that failed extraction never
+// got that far and is approvable all the same.
+func bookFromStaged(item model.BookDropItem) model.Book {
+	book := model.Book{
+		Format:    item.Format,
+		Path:      item.Path,
+		HasCover:  item.HasCover,
+		CoverMime: item.CoverMime,
 	}
-	return s
+	book.ApplyEditable(item.EditableMetadata)
+	book.Title = cmp.Or(strings.TrimSpace(book.Title), StagedTitle(item.Path), "Untitled")
+	return book
 }

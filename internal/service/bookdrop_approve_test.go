@@ -116,7 +116,7 @@ func newApproveHarness(t *testing.T, policy *fakeAutoEnrichPolicy) *approveHarne
 		t.Fatalf("Insert bookdrop item: %v", err)
 	}
 	if err := bdropRepo.SetMetadata(ctx, item.ID,
-		"Dune", "Frank Herbert", "", "en", "", false, ""); err != nil {
+		model.EditableMetadata{Title: "Dune", Author: "Frank Herbert", Language: "en"}, false, ""); err != nil {
 		t.Fatalf("SetMetadata: %v", err)
 	}
 
@@ -283,7 +283,7 @@ func TestApprovePlacesInsideAMigratedLocalLibrary(t *testing.T) {
 		t.Fatalf("Insert bookdrop item: %v", err)
 	}
 	if err := bdropRepo.SetMetadata(ctx, item.ID,
-		"Dune", "Frank Herbert", "", "en", "", false, ""); err != nil {
+		model.EditableMetadata{Title: "Dune", Author: "Frank Herbert", Language: "en"}, false, ""); err != nil {
 		t.Fatalf("SetMetadata: %v", err)
 	}
 
@@ -353,7 +353,7 @@ func TestApproveFailsRatherThanCreateABookWithNoFilesRow(t *testing.T) {
 		t.Fatalf("Insert bookdrop item: %v", err)
 	}
 	if err := bdropRepo.SetMetadata(ctx, item.ID,
-		"Dune", "Frank Herbert", "", "en", "", false, ""); err != nil {
+		model.EditableMetadata{Title: "Dune", Author: "Frank Herbert", Language: "en"}, false, ""); err != nil {
 		t.Fatalf("SetMetadata: %v", err)
 	}
 

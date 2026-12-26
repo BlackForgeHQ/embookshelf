@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/blackforge/embookshelf/internal/db"
@@ -97,17 +98,26 @@ func distinctBookDrop(bookID string) model.BookDropItem {
 	duration := 1234
 	hash := sha256.Sum256([]byte("bookdrop-round-trip"))
 	return model.BookDropItem{
-		Path:        "/drop/distinct-path.m4b",
-		FileSize:    987654321,
-		Format:      "distinct-format",
-		State:       model.BookDropFailed,
-		Progress:    42,
-		ErrorMsg:    "distinct-error-msg",
-		Title:       "distinct-title",
-		Author:      "distinct-author",
-		Description: "distinct-description",
-		Language:    "distinct-language",
-		ISBN:        "distinct-isbn",
+		Path:     "/drop/distinct-path.m4b",
+		FileSize: 987654321,
+		Format:   "distinct-format",
+		State:    model.BookDropFailed,
+		Progress: 42,
+		ErrorMsg: "distinct-error-msg",
+		EditableMetadata: model.EditableMetadata{
+			Title:         "distinct-title",
+			Subtitle:      "distinct-subtitle",
+			Author:        "distinct-author",
+			Description:   "distinct-description",
+			Language:      "distinct-language",
+			Publisher:     "distinct-publisher",
+			PublishedDate: "distinct-published-date",
+			ISBN:          "distinct-isbn",
+			Series:        "distinct-series",
+			SeriesIndex:   7,
+			Tags:          []string{"distinct-tag"},
+			Genres:        []string{"distinct-genre"},
+		},
 		HasCover:    true,
 		CoverMime:   "distinct/cover-mime",
 		BookID:      &bookID,
@@ -136,17 +146,15 @@ func assertBookDropFields(t *testing.T, where string, got, want model.BookDropIt
 		{"Format", got.Format, want.Format},
 		{"State", string(got.State), string(want.State)},
 		{"ErrorMsg", got.ErrorMsg, want.ErrorMsg},
-		{"Title", got.Title, want.Title},
-		{"Author", got.Author, want.Author},
-		{"Description", got.Description, want.Description},
-		{"Language", got.Language, want.Language},
-		{"ISBN", got.ISBN, want.ISBN},
 		{"CoverMime", got.CoverMime, want.CoverMime},
 		{"Narrator", got.Narrator, want.Narrator},
 	} {
 		if c.got != c.want {
 			t.Errorf(crossed, where, c.field, c.got, c.want)
 		}
+	}
+	if !reflect.DeepEqual(got.EditableMetadata, want.EditableMetadata) {
+		t.Errorf(crossed, where, "EditableMetadata", got.EditableMetadata, want.EditableMetadata)
 	}
 	if got.FileSize != want.FileSize {
 		t.Errorf(crossed, where, "FileSize", got.FileSize, want.FileSize)
@@ -223,6 +231,13 @@ func TestBookDropRepo_RoundTripPreservesEveryField(t *testing.T) {
 	bdr := repo.NewBookDropRepo(d)
 
 	want := distinctBookDrop(bookDropBookID(t, d))
+	// A field added to the editable set fails here until the table has a
+	// column for it, rather than being dropped on every import.
+	for em, i := reflect.ValueOf(want.EditableMetadata), 0; i < em.NumField(); i++ {
+		if em.Field(i).IsZero() {
+			t.Errorf("distinctBookDrop leaves %s empty: give it a value here and a column in bookDropProjection", em.Type().Field(i).Name)
+		}
+	}
 
 	// Insert exercises the RETURNING form of the column list.
 	inserted, err := bdr.Insert(ctx, want.Path, want.Format, want.FileSize)
@@ -247,8 +262,7 @@ func TestBookDropRepo_RoundTripPreservesEveryField(t *testing.T) {
 	}
 	want.ID = inserted.ID
 
-	if err := bdr.SetMetadata(ctx, want.ID, want.Title, want.Author, want.Description,
-		want.Language, want.ISBN, want.HasCover, want.CoverMime); err != nil {
+	if err := bdr.SetMetadata(ctx, want.ID, want.EditableMetadata, want.HasCover, want.CoverMime); err != nil {
 		t.Fatalf("SetMetadata: %v", err)
 	}
 	if err := bdr.SetAudio(ctx, want.ID, want.DurationSeconds, want.Narrator, want.Chapters); err != nil {

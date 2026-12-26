@@ -39,9 +39,9 @@ func NewBookDropRepo(d *db.DB) *BookDropRepo {
 // projection reads it with. A post-scan fixup is a second positional
 // list by another name.
 //
-// No entry carries an `arg`: every write here patches a named subset
-// (state+progress+error_msg, the metadata block, the audio block) rather
-// than the whole row, so each names its columns inline.
+// The entries with an `arg` are the ones extraction writes, in one
+// statement (SetMetadata): the editable set and the cover flags. Every
+// other write patches a few columns and names them inline.
 var bookDropProjection = projection[model.BookDropItem]{
 	{name: "id", dest: func(i *model.BookDropItem) any { return &i.ID }},
 	{name: "path", dest: func(i *model.BookDropItem) any { return &i.Path }},
@@ -50,13 +50,20 @@ var bookDropProjection = projection[model.BookDropItem]{
 	{name: "state", dest: func(i *model.BookDropItem) any { return &i.State }},
 	{name: "progress", dest: func(i *model.BookDropItem) any { return &i.Progress }},
 	{name: "error_msg", dest: func(i *model.BookDropItem) any { return &i.ErrorMsg }},
-	{name: "title", dest: func(i *model.BookDropItem) any { return &i.Title }},
-	{name: "author", dest: func(i *model.BookDropItem) any { return &i.Author }},
-	{name: "description", dest: func(i *model.BookDropItem) any { return &i.Description }},
-	{name: "language", dest: func(i *model.BookDropItem) any { return &i.Language }},
-	{name: "isbn", dest: func(i *model.BookDropItem) any { return &i.ISBN }},
-	{name: "has_cover", dest: func(i *model.BookDropItem) any { return &i.HasCover }},
-	{name: "cover_mime", dest: func(i *model.BookDropItem) any { return &i.CoverMime }},
+	{name: "title", dest: func(i *model.BookDropItem) any { return &i.Title }, arg: func(i *model.BookDropItem) any { return i.Title }},
+	{name: "subtitle", dest: func(i *model.BookDropItem) any { return &i.Subtitle }, arg: func(i *model.BookDropItem) any { return i.Subtitle }},
+	{name: "author", dest: func(i *model.BookDropItem) any { return &i.Author }, arg: func(i *model.BookDropItem) any { return i.Author }},
+	{name: "description", dest: func(i *model.BookDropItem) any { return &i.Description }, arg: func(i *model.BookDropItem) any { return i.Description }},
+	{name: "language", dest: func(i *model.BookDropItem) any { return &i.Language }, arg: func(i *model.BookDropItem) any { return i.Language }},
+	{name: "publisher", dest: func(i *model.BookDropItem) any { return &i.Publisher }, arg: func(i *model.BookDropItem) any { return i.Publisher }},
+	{name: "published_date", dest: func(i *model.BookDropItem) any { return &i.PublishedDate }, arg: func(i *model.BookDropItem) any { return i.PublishedDate }},
+	{name: "isbn", dest: func(i *model.BookDropItem) any { return &i.ISBN }, arg: func(i *model.BookDropItem) any { return i.ISBN }},
+	{name: "series", dest: func(i *model.BookDropItem) any { return &i.Series }, arg: func(i *model.BookDropItem) any { return i.Series }},
+	{name: "series_index", dest: func(i *model.BookDropItem) any { return &i.SeriesIndex }, arg: func(i *model.BookDropItem) any { return i.SeriesIndex }},
+	{name: "tags", dest: func(i *model.BookDropItem) any { return db.TextArray{Dst: &i.Tags} }, arg: func(i *model.BookDropItem) any { return textArg(i.Tags) }},
+	{name: "genres", dest: func(i *model.BookDropItem) any { return db.TextArray{Dst: &i.Genres} }, arg: func(i *model.BookDropItem) any { return textArg(i.Genres) }},
+	{name: "has_cover", dest: func(i *model.BookDropItem) any { return &i.HasCover }, arg: func(i *model.BookDropItem) any { return i.HasCover }},
+	{name: "cover_mime", dest: func(i *model.BookDropItem) any { return &i.CoverMime }, arg: func(i *model.BookDropItem) any { return i.CoverMime }},
 	{name: "book_id", dest: func(i *model.BookDropItem) any { return &i.BookID }},
 	{name: "discovered_at", dest: func(i *model.BookDropItem) any { return &i.DiscoveredAt }},
 	{name: "updated_at", dest: func(i *model.BookDropItem) any { return &i.UpdatedAt }},
@@ -65,6 +72,18 @@ var bookDropProjection = projection[model.BookDropItem]{
 	{name: "narrator", dest: func(i *model.BookDropItem) any { return &i.Narrator }},
 	{name: "chapters", dest: func(i *model.BookDropItem) any { return chaptersJSON{Dst: &i.Chapters} }},
 }
+
+// textArg is a TEXT[] argument for a NOT NULL column, where a nil slice
+// would bind as NULL.
+func textArg(v []string) any {
+	if v == nil {
+		return []string{}
+	}
+	return v
+}
+
+// bookDropExtracted is SetMetadata's SET list, $2 onward.
+var bookDropExtracted, bookDropExtractedArgs = bookDropProjection.updateSet(2)
 
 // bdCols is the projection rendered bare. Every bookdrop query either
 // selects without aliasing the table or returns from an INSERT, and
@@ -133,18 +152,19 @@ func (r *BookDropRepo) SetState(ctx context.Context, id string, state model.Book
 	return err
 }
 
-// SetMetadata records metadata extracted by the fileproc worker and flips the
-// item into 'ready' state. cover_mime is empty when no cover was extracted.
-func (r *BookDropRepo) SetMetadata(ctx context.Context, id, title, author, description, language, isbn string, hasCover bool, coverMime string) error {
-	const q = `
+// SetMetadata records what the worker read from the file and its sidecar
+// and flips the item into 'ready' state. coverMime is empty when no cover
+// was extracted.
+func (r *BookDropRepo) SetMetadata(ctx context.Context, id string, em model.EditableMetadata, hasCover bool, coverMime string) error {
+	q := `
 		UPDATE bookdrop_items
-		SET title = $2, author = $3, description = $4, language = $5,
-		    isbn = $6, has_cover = $7, cover_mime = $8,
+		SET ` + bookDropExtracted + `,
 		    state = 'ready', progress = 100, error_msg = '',
 		    updated_at = now()
 		WHERE id = $1
 	`
-	_, err := r.db.SQL.ExecContext(ctx, q, id, title, author, description, language, isbn, hasCover, coverMime)
+	args := bind(bookDropExtractedArgs, &model.BookDropItem{EditableMetadata: em, HasCover: hasCover, CoverMime: coverMime})
+	_, err := r.db.SQL.ExecContext(ctx, q, append([]any{id}, args...)...)
 	return err
 }
 

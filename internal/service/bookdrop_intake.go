@@ -163,6 +163,14 @@ func StagedTitle(path string) string {
 	return uploadStamp.ReplaceAllString(strings.TrimSuffix(base, filepath.Ext(base)), "")
 }
 
+// IsLoose reports whether a staged file sits directly in the drop root
+// rather than in a folder of its own. Everything dropped without a folder
+// lands there, uploads included, so a folder-level sidecar in the root
+// says nothing about any one of them.
+func (s *BookDropService) IsLoose(path string) bool {
+	return s.bookdropPath != "" && filepath.Dir(path) == filepath.Clean(s.bookdropPath)
+}
+
 // writeStaged writes src to a fresh file in dir and reports the path and the
 // number of bytes actually written — not any size the client claimed. The
 // name is only a suggestion: the file always lands directly in dir under a

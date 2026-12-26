@@ -250,27 +250,21 @@ func MergeEditable(a, b EditableMetadata) EditableMetadata {
 	return out
 }
 
-// Editable returns the editable scalar subset of b. Drops IDs,
-// structural fields, audio fields, locks. PublishedDate is left blank
-// — Book.PublishDate is *time.Time; conversion lives at the boundary,
-// which is why that field declares no Book projection.
+// Editable returns the editable subset of b, in the shape a sidecar
+// carries. Drops IDs, structural fields, audio fields and locks.
 func (b Book) Editable() EditableMetadata {
 	var em EditableMetadata
 	for _, f := range editableFields {
-		if f.FromBook != nil {
-			f.FromBook(&em, b)
-		}
+		f.FromBook(&em, b)
 	}
 	return em
 }
 
-// ApplyEditable copies em's fields onto b. Does not touch IDs,
-// structural fields, audio fields, locks, or PublishDate (caller
-// converts string <-> *time.Time at the boundary).
+// ApplyEditable replaces b's editable fields with em's, empty ones
+// included. Does not touch IDs, structural fields, audio fields or
+// locks. A published date Book cannot hold in full still gives its year.
 func (b *Book) ApplyEditable(em EditableMetadata) {
 	for _, f := range editableFields {
-		if f.ToBook != nil {
-			f.ToBook(b, em)
-		}
+		f.ToBook(b, em)
 	}
 }

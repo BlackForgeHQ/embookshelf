@@ -507,9 +507,7 @@ func (w *MetadataWriter) embedAndStamp(ctx context.Context, b model.Book, handle
 		return err
 	}
 	defer func() { _ = src.Close() }()
-	em := b.Editable()
-	em.PublishedDate = dateString(b.PublishDate)
-	in := fileproc.EmbedInput{EditableMetadata: em}
+	in := fileproc.EmbedInput{EditableMetadata: b.Editable()}
 	out, err := emb.Embed(ctx, src, in)
 	if err != nil {
 		slog.Warn("metadata writer: embed", "book_id", b.ID, "format", b.Format, "err", err)
@@ -539,20 +537,9 @@ func (w *MetadataWriter) writeSidecar(ctx context.Context, b model.Book, handle 
 	// sidecar.KeyFor directly: the derivation rule has one home and the
 	// handle stopped restating it (#346).
 	key := sidecar.KeyFor(handle.StorageKey(b.Path))
-	side := b.Editable()
-	side.PublishedDate = dateString(b.PublishDate)
-	if err := w.deps.Sidecar.Write(ctx, handle.Storage, key, side, mode, b.Format); err != nil {
+	if err := w.deps.Sidecar.Write(ctx, handle.Storage, key, b.Editable(), mode, b.Format); err != nil {
 		slog.Warn("metadata writer: sidecar write", "book_id", b.ID, "key", key, "err", err)
 		return err
 	}
 	return nil
-}
-
-// dateString formats a *time.Time for the sidecar's PublishedDate
-// string field. Returns "" when t is nil.
-func dateString(t *time.Time) string {
-	if t == nil {
-		return ""
-	}
-	return t.Format("2006-01-02")
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/blackforge/embookshelf/internal/jobs"
 	"github.com/blackforge/embookshelf/internal/repo"
 	"github.com/blackforge/embookshelf/internal/service"
+	"github.com/blackforge/embookshelf/internal/sidecar"
 	"github.com/blackforge/embookshelf/internal/storage"
 )
 
@@ -137,7 +138,17 @@ func BookDropIngest(ctx context.Context, args jobs.BookDropIngestArgs, deps Book
 	}
 	defer func() { _ = src.Close() }()
 
-	res, extractErr := fileproc.ExtractBook(ctx, store, src, item.Format, key)
+	readSidecar := sidecar.Read
+	if deps.Svc.IsLoose(item.Path) {
+		readSidecar = sidecar.ReadLoose
+	}
+	side, sideErr := readSidecar(ctx, store, key)
+	if sideErr != nil {
+		// Non-fatal: the file's own metadata still stands.
+		slog.Warn("bookdrop: read sidecar", "path", item.Path, "err", sideErr)
+	}
+
+	res, extractErr := fileproc.ExtractBook(ctx, src, item.Format, key, side)
 	if extractErr != nil {
 		slog.Warn("bookdrop extract failed", "item_id", itemID, "path", item.Path, "err", extractErr)
 		_ = deps.Svc.Fail(ctx, itemID, extractErr)
@@ -154,7 +165,7 @@ func BookDropIngest(ctx context.Context, args jobs.BookDropIngestArgs, deps Book
 
 	if err := deps.Svc.RecordMetadata(
 		ctx, itemID,
-		res.Title, res.Author, res.Description, res.Language, res.ISBN,
+		res.EditableMetadata,
 		res.CoverBytes, res.CoverMime,
 	); err != nil {
 		return err

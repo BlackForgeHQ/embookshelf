@@ -3,6 +3,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -524,21 +525,15 @@ func (s *EnrichmentService) ApplyMatch(ctx context.Context, book model.Book, m p
 	if writable(model.LockLanguage, book.Language != "") && m.Language != "" {
 		book.Language = m.Language
 	}
-	if m.ISBN != "" {
-		// Providers hand back a single "ISBN" slot; route 13-digit
-		// values to ISBN-13, shorter to ISBN-10. Each destination
-		// column is gated by its own lock so that locking one form
-		// does not block updates to the other.
-		trimmed := strings.TrimSpace(m.ISBN)
-		digits := countDigits(trimmed)
-		switch {
-		case digits == 13 && writable(model.LockISBN, book.ISBN != ""):
-			book.ISBN = trimmed
-		case digits == 10 && writable(model.LockISBN10, book.ISBN10 != ""):
-			book.ISBN10 = trimmed
-		case digits != 13 && digits != 10 && writable(model.LockISBN, book.ISBN != ""):
-			book.ISBN = trimmed
-		}
+	// Providers hand back a single "ISBN" slot. Each destination column is
+	// gated by its own lock so that locking one form does not block
+	// updates to the other.
+	isbn13, isbn10 := model.RouteISBN(m.ISBN)
+	if isbn13 != "" && writable(model.LockISBN, book.ISBN != "") {
+		book.ISBN = isbn13
+	}
+	if isbn10 != "" && writable(model.LockISBN10, book.ISBN10 != "") {
+		book.ISBN10 = isbn10
 	}
 	if writable(model.LockPublishDate, book.Year != 0) && m.Year > 0 {
 		book.Year = m.Year
@@ -588,8 +583,9 @@ func (s *EnrichmentService) AutoEnrich(ctx context.Context, book model.Book) (bo
 	var match *provider.Match
 	var src provider.Source
 
-	if strings.TrimSpace(book.ISBN) != "" {
-		m, p, err := s.LookupByISBN(ctx, book.ISBN)
+	isbn := cmp.Or(strings.TrimSpace(book.ISBN), strings.TrimSpace(book.ISBN10))
+	if isbn != "" {
+		m, p, err := s.LookupByISBN(ctx, isbn)
 		if err != nil {
 			slog.Warn("auto-enrich isbn lookup", "book", book.ID, "err", err)
 		}
@@ -601,7 +597,7 @@ func (s *EnrichmentService) AutoEnrich(ctx context.Context, book model.Book) (bo
 		result, err := s.Search(ctx, provider.Query{
 			Title:  book.Title,
 			Author: book.Author,
-			ISBN:   book.ISBN,
+			ISBN:   isbn,
 		})
 		if err != nil {
 			return false, err
@@ -653,16 +649,6 @@ func (s *EnrichmentService) AutoEnrich(ctx context.Context, book model.Book) (bo
 		slog.Warn("auto-enrich degraded", "book", book.ID, "warnings", deg.Warnings())
 	}
 	return true, nil
-}
-
-func countDigits(s string) int {
-	n := 0
-	for _, r := range s {
-		if r >= '0' && r <= '9' {
-			n++
-		}
-	}
-	return n
 }
 
 // cleanCategorySlice trims and dedupes provider-supplied categories.

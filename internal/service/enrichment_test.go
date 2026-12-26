@@ -234,6 +234,7 @@ func TestApplyMatchRoutesISBNByDigitCount(t *testing.T) {
 	}{
 		{name: "13 digits → ISBN", isbn: "978-1455586691", wantISBN: "978-1455586691"},
 		{name: "10 digits → ISBN10", isbn: "1455586692", wantISBN10: "1455586692"},
+		{name: "X check character → ISBN10", isbn: "044117271X", wantISBN10: "044117271X"},
 		{name: "odd length falls back to ISBN", isbn: "12345", wantISBN: "12345"},
 		{name: "locked ISBN blocks the 13 form", isbn: "978-1455586691", lockISBN: true},
 		{name: "locked ISBN10 blocks the 10 form", isbn: "1455586692", lockISBN10: true},
@@ -514,16 +515,6 @@ func TestMergeCategorySlicesUnionsOnExactMatch(t *testing.T) {
 	both := mergeCategorySlices([]string{"Focus"}, []string{"focus"})
 	if len(both) != 2 {
 		t.Fatalf("got %v, want both case variants retained (exact-match dedupe)", both)
-	}
-}
-
-func TestCountDigits(t *testing.T) {
-	t.Parallel()
-	if n := countDigits("978-1455586691"); n != 13 {
-		t.Errorf("countDigits = %d, want 13 (hyphens ignored)", n)
-	}
-	if n := countDigits("none"); n != 0 {
-		t.Errorf("countDigits = %d, want 0", n)
 	}
 }
 

@@ -5,19 +5,15 @@ package fileproc
 import (
 	"bytes"
 	"encoding/xml"
-	"regexp"
 	"strings"
+
+	"github.com/blackforge/embookshelf/internal/model"
 )
 
-var nonISBNChar = regexp.MustCompile(`[^0-9Xx]`)
-
-// cleanAndValidateISBN strips separators (including `urn:isbn:` prefixes
-// implicitly — non-`[0-9Xx]` chars), uppercases the trailing X, and
-// returns the value only when it is exactly 10 or 13 chars after
-// cleaning. Anything else returns "".
+// cleanAndValidateISBN returns the normalized ISBN when it is exactly 10
+// or 13 characters, and "" otherwise.
 func cleanAndValidateISBN(s string) string {
-	cleaned := nonISBNChar.ReplaceAllString(s, "")
-	cleaned = strings.ToUpper(cleaned)
+	cleaned := model.NormalizeISBN(s)
 	if len(cleaned) != 10 && len(cleaned) != 13 {
 		return ""
 	}

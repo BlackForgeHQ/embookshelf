@@ -132,7 +132,7 @@ func newDetailFixture(t *testing.T) detailFixture {
 		t.Fatalf("Insert bookdrop item: %v", err)
 	}
 	if err := bdropRepo.SetMetadata(ctx, item.ID,
-		"Dune", "Frank Herbert", "", "en", "", false, ""); err != nil {
+		model.EditableMetadata{Title: "Dune", Author: "Frank Herbert", Language: "en"}, false, ""); err != nil {
 		t.Fatalf("SetMetadata: %v", err)
 	}
 

@@ -19,16 +19,13 @@ import (
 // Metadata is the result of a successful extraction. Fields that the
 // processor couldn't determine are left as zero values.
 type Metadata struct {
-	Title       string
-	Author      string
-	Description string
-	Language    string
-	// ISBN is the canonical identifier extracted from format-embedded
-	// metadata (PDF XMP Identifier Bag, EPUB OPF identifier). Empty when
-	// the file carries no ISBN. Format-specific extractors clean to digits
-	// + 'X', then validate length 10 or 13 before populating; anything
-	// else is dropped silently.
-	ISBN string
+	// EditableMetadata is the set a sidecar can overlay. No processor
+	// fills all of it — most stop at title, author, description, language
+	// and ISBN — and the rest arrives from the sidecar.
+	//
+	// An ISBN a processor found is digits + 'X' of length 10 or 13;
+	// anything else it drops. One from a sidecar is as the user wrote it.
+	model.EditableMetadata
 	// HasCover reports whether the processor saw a cover image.
 	HasCover bool
 	// CoverBytes are the raw image bytes extracted from the file. nil when
