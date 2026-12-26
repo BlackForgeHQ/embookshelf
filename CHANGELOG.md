@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.16](https://github.com/BlackForgeHQ/embookshelf/compare/v0.6.15...v0.6.16) (2026-12-26)
+
+
+### Bug Fixes
+
+* **bookdrop:** keep the upload stamp out of titles ([#473](https://github.com/BlackForgeHQ/embookshelf/issues/473)) ([4c8da09](https://github.com/BlackForgeHQ/embookshelf/commit/4c8da0914e8fe2000fcfdba130d8a3c909c342ef))
+* **guides:** price PDFs by their text and retry when storage fails ([#477](https://github.com/BlackForgeHQ/embookshelf/issues/477)) ([06b7c33](https://github.com/BlackForgeHQ/embookshelf/commit/06b7c3310551bf41a8e5afd582e66e892cc74d38))
+* **guides:** show a guide on its way and never pay for it twice ([#480](https://github.com/BlackForgeHQ/embookshelf/issues/480)) ([22d7498](https://github.com/BlackForgeHQ/embookshelf/commit/22d7498e0ff6446a55f7dfd27c1814ae216da44a))
+* keep sidecar metadata, book locations and reading progress in step ([#475](https://github.com/BlackForgeHQ/embookshelf/issues/475)) ([de94fa3](https://github.com/BlackForgeHQ/embookshelf/commit/de94fa33ade44f4b2a57d8dc99bc553d2ecd4e78))
+* **metadata:** send only the fields the user changed ([#476](https://github.com/BlackForgeHQ/embookshelf/issues/476)) ([85b07fb](https://github.com/BlackForgeHQ/embookshelf/commit/85b07fb3f6a97b717763a0bc7960431940f45083))
+* **reader:** reopen an EPUB where it was left, with its progress ([#472](https://github.com/BlackForgeHQ/embookshelf/issues/472)) ([4ba5749](https://github.com/BlackForgeHQ/embookshelf/commit/4ba57492c8a190e9a2f20317f09a83ce9b490f05))
+* **renditions:** convert again when a failed book is retried ([#479](https://github.com/BlackForgeHQ/embookshelf/issues/479)) ([3fc7ba7](https://github.com/BlackForgeHQ/embookshelf/commit/3fc7ba74121a2258d9f56d92975570ba07224843))
+* **renditions:** follow the conversion a guide or EPUB starts ([#478](https://github.com/BlackForgeHQ/embookshelf/issues/478)) ([3e11385](https://github.com/BlackForgeHQ/embookshelf/commit/3e11385a0f0563bddf3326fd391f96bd96aa3069))
+
 ## [0.6.15](https://github.com/BlackForgeHQ/embookshelf/compare/v0.6.14...v0.6.15) (2026-12-25)
 
 
