@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import Reader from "@/app/read/[id]/page"
@@ -114,7 +114,8 @@ describe("a book left part-way", () => {
     await screen.findByText("Loading comic…")
     expect(filled()).toBe(0.25)
     await screen.findByAltText("Page 3")
-    expect(filled()).toBeCloseTo(2 / 9, 4)
+    // The page is on screen a render before the reader reports it.
+    await waitFor(() => expect(filled()).toBeCloseTo(2 / 9, 4))
   })
 
   // Progress is the book's, shared by both Renditions; the clock is not.
