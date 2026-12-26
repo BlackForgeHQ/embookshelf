@@ -14,7 +14,8 @@ export type EpubTocEntry = {
 }
 
 export type EpubProgress = {
-  percent: number // 0..1
+  // 0..1, or null while epub.js is still indexing the book and cannot say.
+  percent: number | null
   cfi: string
 }
 
@@ -78,6 +79,7 @@ export const EpubReader = forwardRef<EpubReaderHandle, Props>(
       let book: any
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- epub.js ships no types for this surface
       let rendition: any
+      let indexed = false
       ;(async () => {
         try {
           // epub.js guesses "directory" mode for URLs without a .epub
@@ -125,26 +127,17 @@ export const EpubReader = forwardRef<EpubReaderHandle, Props>(
             onSelect?.({ cfiRange, text })
           })
 
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any -- epub.js ships no types for this surface
-          rendition.on("relocated", (location: any) => {
-            if (!location?.start) return
-            const cfi: string = location.start.cfi ?? ""
-            const pct =
-              typeof location.start.percentage === "number"
-                ? location.start.percentage
-                : book.locations?.percentageFromCfi
-                  ? book.locations.percentageFromCfi(cfi)
-                  : 0
-            onProgress?.({ cfi, percent: pct })
-          })
-
           await book.ready
           // Generate per-page locations so percentage_from_cfi works. The
           // 1024-char-per-slice default is the epub.js canonical density —
           // about one page per slice on modern screens.
-          book.locations.generate(1024).catch(() => undefined)
+          // Failing costs the percentage, not the book.
+          const indexing: Promise<boolean> = book.locations.generate(1024).then(
+            () => true,
+            () => false
+          )
 
-          await rendition.display(initialCfi || undefined)
+          await jump(rendition, initialCfi)
           // TS narrows flag.cancelled to false after the earlier guard,
           // even across `await` — but the cleanup mutates it at any
           // await resumption point, so the check still fires at runtime.
@@ -152,10 +145,28 @@ export const EpubReader = forwardRef<EpubReaderHandle, Props>(
           // from an untyped library surface.
           if (flag.cancelled) return
 
+          // Not before the jump has settled: where it first lands is not a
+          // place the reader has been.
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any -- epub.js ships no types for this surface
+          rendition.on("relocated", (location: any) => {
+            if (!location?.start) return
+            // Until the book is indexed epub.js answers 0 for everywhere.
+            // Passing that on saved 0% over the reader's real progress
+            // every time a book was opened.
+            onProgress?.({
+              cfi: location.start.cfi ?? "",
+              percent: indexed ? location.start.percentage : null,
+            })
+          })
+
           const toc: Array<EpubTocEntry> =
             book.navigation?.toc?.map(mapToc) ?? []
           onReady?.({ toc, totalPages: book.locations?.total ?? 0 })
           setBooted(true)
+
+          // The percentage is known now, so say where the reader is again.
+          indexed = await indexing
+          if (indexed && !flag.cancelled) rendition.reportLocation()
         } catch (err) {
           if (!flag.cancelled) onError?.(err)
         }
@@ -228,7 +239,11 @@ export const EpubReader = forwardRef<EpubReaderHandle, Props>(
       () => ({
         next: () => renditionRef.current?.next?.(),
         prev: () => renditionRef.current?.prev?.(),
-        goTo: (href: string) => renditionRef.current?.display?.(href),
+        goTo: (href: string) => {
+          const r = renditionRef.current
+          // Rejects when the reader closes mid-jump; nothing left to move.
+          if (r) jump(r, href).catch(() => undefined)
+        },
       }),
       []
     )
@@ -245,6 +260,24 @@ export const EpubReader = forwardRef<EpubReaderHandle, Props>(
     )
   }
 )
+
+// epub.js measures a chapter before our type and the book's own fonts reach
+// it, and jumps by that measure. When the real text runs longer, the target
+// has moved on and a resumed book opened pages early. So jump, let the fonts
+// arrive, measure again, and jump to where the target ended up.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- epub.js ships no types for this surface
+async function jump(rendition: any, target?: string) {
+  await rendition.display(target || undefined)
+  if (!target) return
+  await Promise.all(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- epub.js ships no types for this surface
+    rendition.getContents().map(async (contents: any) => {
+      await contents.document.fonts.ready
+      contents.expand()
+    })
+  )
+  await rendition.display(target)
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- epub.js ships no types for this surface
 function mapToc(node: any): EpubTocEntry {
