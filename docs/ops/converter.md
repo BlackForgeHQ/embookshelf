@@ -2,9 +2,10 @@
 
 The converter is an optional sidecar (ADR-0033) that turns document
 bytes into GitHub-Flavored Markdown — the **Markdown rendition** that AI
-features feed on. Today that means reading guides for PDFs: without the
-converter a PDF guide is metadata-only; with it, the guide reads the
-book's actual text.
+features feed on. Today that means reading guides for PDFs: with the
+converter the guide reads the book's actual text; without it a PDF gets
+no guide, and a guide run says how many books that affects before it
+starts.
 
 embookshelf runs fine without it. Every feature that needs it says
 "converter extension is not configured" instead of degrading silently.

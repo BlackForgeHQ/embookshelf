@@ -222,3 +222,60 @@ func TestBookTextRequestsAMissingRendition(t *testing.T) {
 		t.Fatalf("requested %q, want %q", requested, pdfBook.ID)
 	}
 }
+
+// failingSource serves a number of reads, then fails every other one the
+// way an object store does.
+type failingSource struct {
+	storage.Source
+	reads int
+}
+
+var errStorageDown = errors.New("s3: connection reset")
+
+func (s *failingSource) ReadAt(p []byte, off int64) (int, error) {
+	if s.reads--; s.reads < 0 {
+		return 0, errStorageDown
+	}
+	return s.Source.ReadAt(p, off)
+}
+
+// TestBookTextStorageFailureIsNotAnUnreadableBook cuts the storage off
+// after every possible read. The extractor skips a chapter it cannot
+// read, so without watching the source a late cut came back as a shorter
+// book, or as "epub has no readable text".
+func TestBookTextStorageFailureIsNotAnUnreadableBook(t *testing.T) {
+	calls := map[string]func(*BookText) error{
+		"Read": func(bt *BookText) error {
+			_, _, err := bt.Read(context.Background(), model.Book{Format: "EPUB"}, 1_000)
+			return err
+		},
+		"Outline": func(bt *BookText) error {
+			_, err := bt.Outline(context.Background(), model.Book{Format: "EPUB"})
+			return err
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			for reads := 0; ; reads++ {
+				src := &failingSource{Source: epubWithChapters(t, "Alpha.", "Beta.", "Gamma."), reads: reads}
+				err := call(&BookText{Books: &fakeBookOpener{src: src}})
+				if src.reads >= 0 {
+					if err != nil || reads < 10 {
+						t.Fatalf("with all %d reads served: err = %v", reads, err)
+					}
+					return
+				}
+				if !errors.Is(err, errStorageDown) || errors.Is(err, ErrUnreadableBook) {
+					t.Fatalf("cut off after %d reads: err = %v, want the storage error", reads, err)
+				}
+			}
+		})
+	}
+}
+
+func TestBookTextDamagedFileIsUnreadable(t *testing.T) {
+	bt := &BookText{Books: &fakeBookOpener{src: memSrc{Reader: bytes.NewReader([]byte("not a zip")), size: 9}}}
+	if _, _, err := bt.Read(context.Background(), model.Book{Format: "EPUB"}, 10); !errors.Is(err, ErrUnreadableBook) {
+		t.Fatalf("err = %v, want ErrUnreadableBook", err)
+	}
+}

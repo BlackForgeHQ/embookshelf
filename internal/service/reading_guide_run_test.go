@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/blackforge/embookshelf/internal/jobs"
+	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/repo"
 )
 
@@ -51,55 +52,109 @@ func (f *fakeDispatch) Enqueue(_ context.Context, a jobs.Args) error {
 	return nil
 }
 
+// fakeRunSettings is an install with the converter on, unless a test
+// turns it off.
+type fakeRunSettings struct {
+	guides    repo.ReadingGuideConfig
+	converter repo.ConverterConfig
+}
+
+func (f *fakeRunSettings) GetReadingGuide(context.Context) (repo.ReadingGuideConfig, error) {
+	return f.guides, nil
+}
+
+func (f *fakeRunSettings) GetConverter(context.Context) (repo.ConverterConfig, error) {
+	return f.converter, nil
+}
+
+func newTestRunner(c guideCandidateLister, enq jobs.Enqueuer) *GuideRunner {
+	return NewGuideRunner(c, enq, &fakeRunSettings{
+		guides:    repo.ReadingGuideConfig{TextCap: 48_000},
+		converter: repo.ConverterConfig{Enabled: true, BaseURL: "http://converter:6070"},
+	}, markdownText(""))
+}
+
 func runHarness(rows ...repo.GuideCandidate) (*GuideRunner, *fakeDispatch) {
 	cands := &fakeCandidates{rows: rows, total: len(rows), done: 0}
 	disp := &fakeDispatch{}
-	return NewGuideRunner(cands, disp, 48_000), disp
+	return newTestRunner(cands, disp), disp
 }
 
 // --- estimate ------------------------------------------------------------
 
-// The estimate is shown before anything is spent, so it must cost nothing
-// to produce. It is computed from the format column alone: extracting
-// every book to count exactly would mean downloading the whole library on
-// an S3 backend to answer "should I start?".
-func TestEstimateCountsOnlyEPUBAgainstTheTextCap(t *testing.T) {
-	r, _ := runHarness(
-		repo.GuideCandidate{BookID: "1", Format: "EPUB"},
-		repo.GuideCandidate{BookID: "2", Format: "EPUB"},
-		repo.GuideCandidate{BookID: "3", Format: "PDF"},
-		repo.GuideCandidate{BookID: "4", Format: "MP3"},
-	)
+// TestEstimateMatchesWhatGenerationSends asks both sides about every
+// format there is: a book is estimated as read in full exactly when its
+// guide is written from the text, and the ceiling covers the prompt that
+// was really sent. The estimate once knew only EPUB, and priced a PDF at
+// a thirtieth of its cost.
+func TestEstimateMatchesWhatGenerationSends(t *testing.T) {
+	long := strings.Repeat("Sand and spice. ", 5_000) // past the 48k cap
+	for _, converter := range []bool{true, false} {
+		for _, spec := range model.FormatSpecs {
+			t.Run(fmt.Sprintf("%s/converter=%v", spec.Format, converter), func(t *testing.T) {
+				h := newGuideHarness(t, epubWithText(t, long))
+				if converter {
+					h.svc.text.Markdown = markdownText(long).Markdown
+				}
+				b := epubBook()
+				b.Format = spec.Format
+				got, err := h.svc.Generate(context.Background(), b)
+				if err != nil {
+					t.Fatalf("Generate: %v", err)
+				}
 
-	est, err := r.Estimate(context.Background())
-	if err != nil {
-		t.Fatalf("Estimate: %v", err)
-	}
-	if est.Books != 4 {
-		t.Errorf("Books = %d, want 4", est.Books)
-	}
-	if est.FullTextBooks != 2 {
-		t.Errorf("FullTextBooks = %d, want 2 — only EPUB sends text", est.FullTextBooks)
-	}
-	// Two EPUBs at the cap dominate; the metadata-only books add a little.
-	if est.MaxInputTokens < 20_000 {
-		t.Errorf("MaxInputTokens = %d, implausibly low for 2 capped books", est.MaxInputTokens)
+				r, _ := runHarness(repo.GuideCandidate{BookID: b.ID, Format: spec.Format})
+				r.text = h.svc.text
+				est, err := r.Estimate(context.Background())
+				if err != nil {
+					t.Fatalf("Estimate: %v", err)
+				}
+				if full := got.SourceKind == model.GuideSourceFullText; full != (est.FullTextBooks == 1) {
+					t.Errorf("guide source = %q, but FullTextBooks = %d", got.SourceKind, est.FullTextBooks)
+				}
+				if sent := len(h.llm.prompt()) / charsPerToken; est.MaxInputTokens < sent {
+					t.Errorf("MaxInputTokens = %d, below the %d sent", est.MaxInputTokens, sent)
+				}
+			})
+		}
 	}
 }
 
-// TestEstimateIsAnUpperBound — the cap binds for most real books, so
-// "up to" is close to actual for full-text books and generous for the
-// rest. Being honest that it is a ceiling matters more than precision.
-func TestEstimateIsAnUpperBound(t *testing.T) {
-	r, _ := runHarness(repo.GuideCandidate{BookID: "1", Format: "EPUB"})
+// With the converter off, a PDF's job fails before the model is asked, so
+// it is neither priced nor counted as read — unless it was converted
+// while the converter was on.
+func TestEstimateWithoutTheConverter(t *testing.T) {
+	r, _ := runHarness(
+		repo.GuideCandidate{BookID: "1", Format: "PDF"},
+		repo.GuideCandidate{BookID: "2", Format: "PDF", Converted: true},
+	)
+	r.settings.(*fakeRunSettings).converter = repo.ConverterConfig{}
 
 	est, err := r.Estimate(context.Background())
 	if err != nil {
 		t.Fatalf("Estimate: %v", err)
 	}
-	// 48k chars is roughly 12k tokens; the bound must not undercount.
-	if est.MaxInputTokens < 12_000 {
-		t.Errorf("MaxInputTokens = %d, want at least the cap's worth", est.MaxInputTokens)
+	if est.NeedConverter != 1 || est.FullTextBooks != 1 || est.MaxInputTokens != 12_400 {
+		t.Fatalf("estimate = %+v, want one PDF priced and one waiting for the converter", est)
+	}
+}
+
+// The job reads the cap when it runs, so an estimate made from the boot
+// value would be wrong until the next restart.
+func TestEstimateFollowsTheCap(t *testing.T) {
+	r, _ := runHarness(repo.GuideCandidate{BookID: "1", Format: "EPUB"})
+	before, err := r.Estimate(context.Background())
+	if err != nil {
+		t.Fatalf("Estimate: %v", err)
+	}
+	r.settings.(*fakeRunSettings).guides.TextCap = 480_000
+
+	after, err := r.Estimate(context.Background())
+	if err != nil {
+		t.Fatalf("Estimate: %v", err)
+	}
+	if before.MaxInputTokens != 12_400 || after.MaxInputTokens != 120_400 {
+		t.Fatalf("tokens = %d, then %d; want 12400, then 120400", before.MaxInputTokens, after.MaxInputTokens)
 	}
 }
 
@@ -163,7 +218,7 @@ func TestStartSurfacesDispatchFailure(t *testing.T) {
 
 func TestStartSurfacesListFailure(t *testing.T) {
 	cands := &fakeCandidates{err: errors.New("db down")}
-	r := NewGuideRunner(cands, &jobs.Deferred{}, 48_000)
+	r := newTestRunner(cands, &jobs.Deferred{})
 
 	if _, err := r.Start(context.Background()); err == nil {
 		t.Fatal("Start returned nil despite the candidate query failing")
@@ -193,7 +248,7 @@ func TestEstimateCarriesLibraryCoverage(t *testing.T) {
 		total: 10,
 		done:  9,
 	}
-	r := NewGuideRunner(cands, &jobs.Deferred{}, 48_000)
+	r := newTestRunner(cands, &jobs.Deferred{})
 
 	est, err := r.Estimate(context.Background())
 	if err != nil {

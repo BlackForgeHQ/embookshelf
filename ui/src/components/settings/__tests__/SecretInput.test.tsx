@@ -188,6 +188,7 @@ function get(path: string) {
       return {
         books: 0,
         fullTextBooks: 0,
+        needConverter: 0,
         maxInputTokens: 0,
         totalBooks: 0,
         booksWithGuide: 0,

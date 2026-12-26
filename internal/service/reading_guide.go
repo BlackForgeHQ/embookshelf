@@ -96,10 +96,10 @@ var ErrEmptyGuide = errors.New("model returned an empty reading guide")
 
 // Generate writes a reading guide for one book and returns it.
 //
-// The book's own text is used where the format can give it — EPUB today.
-// Anything else, and any EPUB that will not yield text, falls back to a
-// metadata-only guide rather than no guide, with SourceKind recording
-// which happened so the reader knows how much the model actually saw.
+// The book's text is used where BookText can give it. A format with no
+// text, and a book whose file yields none, falls back to a metadata-only
+// guide rather than no guide, with SourceKind recording which happened so
+// the reader knows how much the model actually saw.
 func (s *ReadingGuideService) Generate(ctx context.Context, book model.Book) (model.ReadingGuide, error) {
 	text, kind, err := s.readSource(ctx, book)
 	if err != nil {
@@ -130,14 +130,13 @@ func (s *ReadingGuideService) Generate(ctx context.Context, book model.Book) (mo
 
 // readSource returns the book text to prompt with and what it represents.
 //
-// The EPUB path never fails: an unreadable EPUB degrades to a
-// metadata-only guide, because the alternative is a library where some
-// books simply have no guide and the user cannot tell why. The
-// Convertible path (ADR-0033) is the opposite by design: text is one
-// conversion away, so degrading silently to metadata is exactly the
-// quiet failure the loud-failure rule refuses. It errors instead —
-// pending while the rendition converts, or the conversion's own message
-// verbatim.
+// A book that has no text to give degrades to a metadata-only guide,
+// because the alternative is a library where some books simply have no
+// guide and the user cannot tell why. A book whose text exists and did
+// not arrive is an error, so the job retries: storage being down, or a
+// rendition still converting (ADR-0033 §5; a failed conversion's own
+// message comes back verbatim). Degrading there would pay for a guide
+// written without the book, and replace a better one with it.
 func (s *ReadingGuideService) readSource(ctx context.Context, book model.Book) (string, model.GuideSource, error) {
 	text, truncated, err := s.text.Read(ctx, book, s.opts.TextCap)
 	switch {
@@ -148,11 +147,8 @@ func (s *ReadingGuideService) readSource(ctx context.Context, book model.Book) (
 		return text, model.GuideSourceFullText, nil
 	case errors.Is(err, ErrNoBookText):
 		return "", model.GuideSourceMetadata, nil
-	case strings.EqualFold(book.Format, "EPUB"):
-		// Includes fileproc.ErrNoReadableText — a picture book, or an
-		// archive we cannot parse — and an open that failed. All are
-		// metadata guides.
-		slog.Warn("reading guide: read epub text", "book", book.ID, "err", err)
+	case errors.Is(err, ErrUnreadableBook):
+		slog.Warn("reading guide: no text in book", "book", book.ID, "err", err)
 		return "", model.GuideSourceMetadata, nil
 	default:
 		return "", "", err
