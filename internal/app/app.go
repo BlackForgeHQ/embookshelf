@@ -239,7 +239,9 @@ func (a *App) Start(ctx context.Context) error {
 	})
 
 	// Requeue anything still mid-flight from a previous process.
-	ingest.DiscoverOnStartup(ctx, a.r.bdrop, a.queue)
+	if err := a.s.bdrop.Redispatch(ctx); err != nil {
+		slog.Warn("bookdrop re-discover failed", "err", err)
+	}
 
 	// Boot-time files backfill: hash any files rows that are still missing a
 	// content_hash. Runs in the background so it doesn't block startup.

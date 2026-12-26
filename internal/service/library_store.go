@@ -16,6 +16,7 @@ import (
 	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/repo"
 	"github.com/blackforge/embookshelf/internal/scan"
+	"github.com/blackforge/embookshelf/internal/sidecar"
 	"github.com/blackforge/embookshelf/internal/storage"
 )
 
@@ -67,6 +68,8 @@ type LibraryHandle struct {
 	PlacerErr error
 
 	files           bookFileLister
+	renditions      renditionReader
+	folders         FolderSharer
 	orphans         PendingOrphansEnqueuer
 	presignTTL      time.Duration
 	presignFallback string
@@ -382,7 +385,9 @@ var ErrNoOrphanQueue = errors.New("no orphan queue wired; bytes not scheduled fo
 const BookDeleteGrace = time.Hour
 
 // DeleteBookAndBytes deletes a book and the bytes it owned, in the only
-// order that works, by taking the row delete as the middle step.
+// order that works, by taking the row delete as the middle step. The
+// bytes are its files rows', its Markdown rendition and its sidecar;
+// anything else in the folder is the user's (ADR-0003 §12).
 //
 // The ordering is forced by the schema and it is not free to choose:
 // deleting the books row cascades its files rows, so the keys have to be
@@ -405,26 +410,47 @@ const BookDeleteGrace = time.Hour
 // delete, so the row still goes and the bytes wait for an operator.
 func (h *LibraryHandle) DeleteBookAndBytes(
 	ctx context.Context,
-	bookID string,
+	book model.Book,
 	deleteRow func(context.Context) error,
 ) (bytesErr error, err error) {
-	locations, listErr := h.BookFileLocations(ctx, bookID)
+	locations, listErr := h.ownedLocations(ctx, book)
 	if err := deleteRow(ctx); err != nil {
 		return nil, err
 	}
-	return errors.Join(listErr, h.DeleteBookBytes(ctx, bookID, locations)), nil
+	return errors.Join(listErr, h.DeleteBookBytes(ctx, book.ID, locations)), nil
 }
 
-// BookFileLocations lists the storage keys belonging to a book.
-//
-// Split from DeleteBookBytes on purpose: they sit on opposite sides of
-// the row delete, and DeleteBookAndBytes above is what holds them in that
-// order. Kept exported for the readers that want the list for its own
-// sake — the comic handler asks whether a book has any files at all.
-// A nil error with no keys is the normal answer for a book whose files
-// were never backfilled.
-func (h *LibraryHandle) BookFileLocations(ctx context.Context, bookID string) ([]string, error) {
-	return h.bookFiles().locations(ctx, bookID)
+// ownedLocations is every location a book's delete takes with it. Beside
+// its files rows a book owns two files that have none: the Markdown
+// rendition and the sidecar. What could be found is returned along with
+// the error for what could not.
+func (h *LibraryHandle) ownedLocations(ctx context.Context, book model.Book) ([]string, error) {
+	files, filesErr := h.bookFiles().all(ctx, book.ID)
+	var owned []string
+	for _, f := range files {
+		if f.Location != "" {
+			owned = append(owned, f.Location)
+		}
+	}
+	markdown, mdErr := h.markdownLocation(ctx, book.ID)
+	if markdown != "" {
+		owned = append(owned, markdown)
+	}
+	// The sidecar is one per folder, so it is this book's only when the
+	// folder is. The library root never is, and an absolute location does
+	// not say whether that is where the file sits.
+	var sharedErr error
+	if primary, placed := primaryOf(files, book); placed && !path.IsAbs(primary.Location) {
+		folder := folderOf(primary.Location)
+		shared := folder == ""
+		if !shared && h.folders != nil {
+			shared, sharedErr = h.folders.FolderShared(ctx, h.Library.ID, book.ID, folder)
+		}
+		if !shared && sharedErr == nil {
+			owned = append(owned, sidecar.KeyFor(primary.Location))
+		}
+	}
+	return owned, errors.Join(filesErr, mdErr, sharedErr)
 }
 
 // BookFile returns one of a book's files rows by id. Used by callers
@@ -861,6 +887,13 @@ type LibraryStoreDeps struct {
 	Resolver  storage.Resolver
 	NewPlacer PlacerBuilder
 	Files     BookFileLister
+	// Renditions says where a book's Markdown rendition is, the one file
+	// of a book that has no files row (ADR-0033 §4). Optional: when nil,
+	// no book has one.
+	Renditions renditionReader
+	// Folders says whether a book's folder is its own, before the sidecar
+	// in it is deleted. Optional: when nil, every folder is.
+	Folders FolderSharer
 	// Orphans defers byte deletion on backend-backed libraries. Optional:
 	// when nil, DeleteBookBytes degrades to leaving the bytes for a human
 	// rather than deleting something a presigned URL may still be serving.
@@ -946,6 +979,8 @@ func (s *defaultLibraryStore) For(ctx context.Context, libraryID string) (*Libra
 		Placer:          placer,
 		PlacerErr:       placerErr,
 		files:           files,
+		renditions:      s.deps.Renditions,
+		folders:         s.deps.Folders,
 		orphans:         s.deps.Orphans,
 		presignTTL:      s.deps.PresignTTL,
 		presignFallback: s.deps.PresignFallback,
@@ -970,10 +1005,10 @@ func primaryFile(ctx context.Context, files bookFileLister, book model.Book) (mo
 	return f, nil
 }
 
-// lookUpPrimaryFile is the choice itself: the row whose format matches
-// the book, else whatever row there is. One copy, because the two
-// callers differ only in what they make of "the book has no files row" —
-// an error for primaryFile, a state for PrimaryFile.
+// lookUpPrimaryFile reads a book's rows and picks the primary one. One
+// copy, because the two callers differ only in what they make of "the
+// book has no files row" — an error for primaryFile, a state for
+// PrimaryFile.
 func lookUpPrimaryFile(
 	ctx context.Context, files bookFileLister, book model.Book,
 ) (model.File, bool, error) {
@@ -981,13 +1016,21 @@ func lookUpPrimaryFile(
 	if err != nil {
 		return model.File{}, false, err
 	}
-	for _, f := range list {
+	f, found := primaryOf(list, book)
+	return f, found, nil
+}
+
+// primaryOf is the choice itself: the row whose format matches the book,
+// else whatever row there is. repo.FileRepo.Move makes the same choice in
+// SQL, to keep books.folder_path on it.
+func primaryOf(files []model.File, book model.Book) (model.File, bool) {
+	for _, f := range files {
 		if f.Format == book.Format {
-			return f, true, nil
+			return f, true
 		}
 	}
-	if len(list) > 0 {
-		return list[0], true, nil
+	if len(files) > 0 {
+		return files[0], true
 	}
-	return model.File{}, false, nil
+	return model.File{}, false
 }

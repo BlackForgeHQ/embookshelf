@@ -113,9 +113,8 @@ func Diff(walked []WalkEntry, dbFiles []model.File) changeset {
 // not "cheaper" — it was already shipped, and the bug survived it. It
 // survived because coverage was never the gap: the backfill is a
 // best-effort background goroutine with no ordering against the scan
-// queue, so a scan that wins the race flags the row first, and nothing
-// downstream lifts that flag — relocate skips a row it moved in the
-// Missing pass but never clears missing_since. Its failure mode is also
+// queue, so a scan that wins the race flags the row first, and relocate
+// cannot match a row that has no hash yet. Its failure mode is also
 // the wrong way round: an unreadable file or a storage blip leaves the
 // hash NULL, and the row is then deleted. Depending on a hash is
 // depending on having read every byte in the library to answer a question

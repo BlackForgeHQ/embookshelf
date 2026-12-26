@@ -20,6 +20,7 @@ import (
 	"github.com/blackforge/embookshelf/internal/jobs"
 	"github.com/blackforge/embookshelf/internal/repo"
 	"github.com/blackforge/embookshelf/internal/service"
+	"github.com/blackforge/embookshelf/internal/sidecar"
 	"github.com/blackforge/embookshelf/internal/storage"
 )
 
@@ -80,7 +81,7 @@ func BookDropIngest(ctx context.Context, args jobs.BookDropIngestArgs, deps Book
 	if err != nil {
 		return err
 	}
-	if err := deps.Svc.BeginProcessing(ctx, itemID); err != nil {
+	if mine, err := deps.Svc.BeginProcessing(ctx, itemID); err != nil || !mine {
 		return err
 	}
 
@@ -91,8 +92,7 @@ func BookDropIngest(ctx context.Context, args jobs.BookDropIngestArgs, deps Book
 	if hash, err := hashFile(ctx, item.Path); err != nil {
 		slog.Warn("bookdrop hash failed", "item_id", itemID, "path", item.Path, "err", err)
 		// Non-fatal: missing or unreadable file → mark as failed and stop.
-		_ = deps.Svc.Fail(ctx, itemID, err)
-		return nil
+		return deps.Svc.Fail(ctx, itemID, err)
 	} else {
 		if err := deps.Svc.SetContentHash(ctx, itemID, hash); err != nil {
 			slog.Warn("bookdrop set hash failed", "item_id", itemID, "err", err)
@@ -106,8 +106,7 @@ func BookDropIngest(ctx context.Context, args jobs.BookDropIngestArgs, deps Book
 	// short-circuits to "failed" (non-retry) before we open the file.
 	if _, _, err := fileproc.Dispatch(item.Path); err != nil {
 		if errors.Is(err, fileproc.ErrUnsupportedFormat) {
-			_ = deps.Svc.Fail(ctx, itemID, err)
-			return nil
+			return deps.Svc.Fail(ctx, itemID, err)
 		}
 		return err
 	}
@@ -124,24 +123,31 @@ func BookDropIngest(ctx context.Context, args jobs.BookDropIngestArgs, deps Book
 		}
 	}
 	if store == nil {
-		_ = deps.Svc.Fail(ctx, itemID, errors.New("no storage backend available"))
-		return nil
+		return deps.Svc.Fail(ctx, itemID, errors.New("no storage backend available"))
 	}
 
 	key := strings.TrimPrefix(item.Path, "/")
 	src, openErr := store.Open(ctx, key)
 	if openErr != nil {
 		slog.Warn("bookdrop: open source", "path", item.Path, "err", openErr)
-		_ = deps.Svc.Fail(ctx, itemID, openErr)
-		return nil
+		return deps.Svc.Fail(ctx, itemID, openErr)
 	}
 	defer func() { _ = src.Close() }()
 
-	res, extractErr := fileproc.ExtractBook(ctx, store, src, item.Format, key)
+	readSidecar := sidecar.Read
+	if deps.Svc.IsLoose(item.Path) {
+		readSidecar = sidecar.ReadLoose
+	}
+	side, sideErr := readSidecar(ctx, store, key)
+	if sideErr != nil {
+		// Non-fatal: the file's own metadata still stands.
+		slog.Warn("bookdrop: read sidecar", "path", item.Path, "err", sideErr)
+	}
+
+	res, extractErr := fileproc.ExtractBook(ctx, src, item.Format, key, side)
 	if extractErr != nil {
 		slog.Warn("bookdrop extract failed", "item_id", itemID, "path", item.Path, "err", extractErr)
-		_ = deps.Svc.Fail(ctx, itemID, extractErr)
-		return nil
+		return deps.Svc.Fail(ctx, itemID, extractErr)
 	}
 
 	// Filename fallback: extractors that can't surface a Title (e.g. PDFs
@@ -152,25 +158,7 @@ func BookDropIngest(ctx context.Context, args jobs.BookDropIngestArgs, deps Book
 		res.Title = service.StagedTitle(item.Path)
 	}
 
-	if err := deps.Svc.RecordMetadata(
-		ctx, itemID,
-		res.Title, res.Author, res.Description, res.Language, res.ISBN,
-		res.CoverBytes, res.CoverMime,
-	); err != nil {
-		return err
-	}
-
-	// Audio formats: persist duration / narrator on the bookdrop row so
-	// Approve doesn't need a re-extract pass post-Place. Non-audio
-	// extraction leaves DurationSeconds nil, so we skip the UPDATE.
-	if fileproc.IsAudioFormat(item.Format) {
-		if err := deps.Svc.SetAudio(ctx, itemID, res.DurationSeconds, res.Narrator, nil); err != nil {
-			slog.Warn("bookdrop set audio failed", "item_id", itemID, "err", err)
-			// Non-fatal: text metadata is already recorded. Approve
-			// will simply leave the audio fields empty.
-		}
-	}
-	return nil
+	return deps.Svc.RecordExtraction(ctx, itemID, res)
 }
 
 // hashFile streams item.Path through sha256 and returns the digest.

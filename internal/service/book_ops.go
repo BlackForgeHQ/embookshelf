@@ -64,12 +64,60 @@ func (h *LibraryHandle) DerivedKey(book model.Book, kind DerivedKind) string {
 	return path.Join(folder, layout.SanitizeTitle(book.Title)+derivedSpecs[kind].ext)
 }
 
+// derivedLocation is where a derived artifact goes: over the previous
+// generation, wherever that is, or at DerivedKey when there is none.
+//
+// The lookup is what makes regeneration replace rather than accumulate
+// (ADR-0025 §4). DerivedKey is named after the title, so after a retitle
+// it no longer names the file the book already has.
+func (h *LibraryHandle) derivedLocation(ctx context.Context, book model.Book, kind DerivedKind) (string, error) {
+	files, err := h.bookFiles().all(ctx, book.ID)
+	if err != nil {
+		return "", err
+	}
+	if kind == DerivedMarkdown {
+		previous, err := h.markdownLocation(ctx, book.ID)
+		if err != nil || previous != "" {
+			return previous, err
+		}
+	} else {
+		// A book enters with one file (ADR-0018), so its other row in this
+		// format is a derived one.
+		for _, f := range files {
+			if f.Format == derivedSpecs[kind].format && f.Format != book.Format {
+				return f.Location, nil
+			}
+		}
+	}
+	// The folder is the primary files row's, not book.FolderPath: the job
+	// read the book before it ran, and a rename may have landed since.
+	if primary, placed := primaryOf(files, book); placed && !path.IsAbs(primary.Location) {
+		folder := folderOf(primary.Location)
+		book.FolderPath = &folder
+	}
+	return h.DerivedKey(book, kind), nil
+}
+
+// markdownLocation is where the book's Markdown rendition is, or "" when
+// it has none. The rendition has no files row (ADR-0033 §4), so its own
+// tracking row is the only record of it.
+func (h *LibraryHandle) markdownLocation(ctx context.Context, bookID string) (string, error) {
+	if h.renditions == nil {
+		return "", nil
+	}
+	r, err := h.renditions.GetByBookID(ctx, bookID)
+	if err != nil && !errors.Is(err, repo.ErrNotFound) {
+		return "", fmt.Errorf("locate markdown rendition of book %s: %w", bookID, err)
+	}
+	return r.Location, nil
+}
+
 // PlaceDerived moves a derived artifact from a local temp file into the
 // book's own folder, overwriting any previous generation. The one
 // placement entry point across the three kinds.
 //
-// All the policy is in the key: a derived artifact is another file of
-// the book that already exists (ADR-0025), so it goes exactly where
+// All the policy is in the location: a derived artifact is another file
+// of the book that already exists (ADR-0025), so it goes exactly where
 // that book lives and nowhere else. Writing it there is PlaceAt's job,
 // and PlaceAt is where the argument for why this is not Placer.Place is
 // written down — the book's folder already exists, and Placer would
@@ -83,7 +131,11 @@ func (h *LibraryHandle) PlaceDerived(
 	if !ok {
 		return PlaceResult{}, fmt.Errorf("unknown derived kind %q", kind)
 	}
-	return h.PlaceAt(ctx, h.DerivedKey(book, kind), srcPath, spec.format)
+	location, err := h.derivedLocation(ctx, book, kind)
+	if err != nil {
+		return PlaceResult{}, err
+	}
+	return h.PlaceAt(ctx, location, srcPath, spec.format)
 }
 
 // BookOps is the deep book-operations module over the library store:

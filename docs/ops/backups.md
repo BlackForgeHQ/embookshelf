@@ -50,7 +50,8 @@ Where the bytes live depends on how each library was created:
 
 Metadata edits are written back to a JSON/OPF sidecar next to each book
 file (ADR-0001), so a book-files backup carries user metadata edits even
-without the database. `scan/reattach.go` reads those sidecars on rescan.
+without the database. BookDrop reads those sidecars back when a book's
+folder is dropped into it whole; a library scan does not.
 That makes book files the only backup that can partially rebuild a lost
 database — but only partially: reading progress, annotations, users and
 shelves exist nowhere but Postgres.

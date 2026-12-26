@@ -39,6 +39,16 @@ export type Locator =
   | { kind: "time"; seconds: number }
   | { kind: "unknown"; raw: string }
 
+/**
+ * How far through a paged book a page is, 0-1, from its 0-based index.
+ *
+ * One rule for every paged renderer: the last page is 1, so a book of a
+ * single page is finished by being open.
+ */
+export function pageProgress(index: number, total: number): number {
+  return total <= 1 ? 1 : index / (total - 1)
+}
+
 /** Renders a locator as the token stored in the database. */
 export function encodeLocator(locator: Locator): string {
   switch (locator.kind) {

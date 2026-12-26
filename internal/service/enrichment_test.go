@@ -88,6 +88,11 @@ type fakeBookStore struct {
 	updateErr error
 }
 
+// UpdateMetadata makes the fake a BookMetadataWriter too, so the same
+// object can back the MetadataWriter the enrichment service writes
+// through. That is deliberate: assertions on f.updated observe the DB
+// step of the real pipeline, not a direct repo call that only ever
+// existed in tests.
 func (f *fakeBookStore) UpdateMetadata(_ context.Context, b model.Book) error {
 	if f.updateErr != nil {
 		return f.updateErr
@@ -101,16 +106,6 @@ func (f *fakeBookStore) SetCover(_ context.Context, _ string, _ bool, mime strin
 }
 func (f *fakeBookStore) SetCoverHash(_ context.Context, _ string, hash []byte) error {
 	f.coverHash = hash
-	return nil
-}
-
-// SetFolderPath and RenameFolderTx round the fake out to
-// BookMetadataWriter, so the same object can back the MetadataWriter the
-// enrichment service now writes through. That is deliberate: assertions
-// on f.updated therefore observe the DB step of the real pipeline, not a
-// direct repo call that only ever existed in tests.
-func (f *fakeBookStore) SetFolderPath(_ context.Context, _, _, _ string) error { return nil }
-func (f *fakeBookStore) RenameFolderTx(_ context.Context, _ repo.RenameFolderTxArgs) error {
 	return nil
 }
 
@@ -234,6 +229,7 @@ func TestApplyMatchRoutesISBNByDigitCount(t *testing.T) {
 	}{
 		{name: "13 digits → ISBN", isbn: "978-1455586691", wantISBN: "978-1455586691"},
 		{name: "10 digits → ISBN10", isbn: "1455586692", wantISBN10: "1455586692"},
+		{name: "X check character → ISBN10", isbn: "044117271X", wantISBN10: "044117271X"},
 		{name: "odd length falls back to ISBN", isbn: "12345", wantISBN: "12345"},
 		{name: "locked ISBN blocks the 13 form", isbn: "978-1455586691", lockISBN: true},
 		{name: "locked ISBN10 blocks the 10 form", isbn: "1455586692", lockISBN10: true},
@@ -514,16 +510,6 @@ func TestMergeCategorySlicesUnionsOnExactMatch(t *testing.T) {
 	both := mergeCategorySlices([]string{"Focus"}, []string{"focus"})
 	if len(both) != 2 {
 		t.Fatalf("got %v, want both case variants retained (exact-match dedupe)", both)
-	}
-}
-
-func TestCountDigits(t *testing.T) {
-	t.Parallel()
-	if n := countDigits("978-1455586691"); n != 13 {
-		t.Errorf("countDigits = %d, want 13 (hyphens ignored)", n)
-	}
-	if n := countDigits("none"); n != 0 {
-		t.Errorf("countDigits = %d, want 0", n)
 	}
 }
 

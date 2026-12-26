@@ -85,6 +85,21 @@ func (p stubPlacer) Place(context.Context, PlaceSource) (PlaceResult, error) {
 
 // --- harness -----------------------------------------------------------
 
+// makeReady takes a freshly inserted item through ingest's two writes.
+func makeReady(t *testing.T, bdrop *repo.BookDropRepo, id string) {
+	t.Helper()
+	if _, err := bdrop.Transition(t.Context(), id, model.BookDropBegin, 10, ""); err != nil {
+		t.Fatalf("Transition: %v", err)
+	}
+	moved, err := bdrop.MarkReady(t.Context(), model.BookDropItem{
+		ID:               id,
+		EditableMetadata: model.EditableMetadata{Title: "Dune", Author: "Frank Herbert", Language: "en"},
+	})
+	if err != nil || !moved {
+		t.Fatalf("MarkReady: moved = %v, err = %v", moved, err)
+	}
+}
+
 type approveHarness struct {
 	svc      *BookDropService
 	item     model.BookDropItem
@@ -115,10 +130,7 @@ func newApproveHarness(t *testing.T, policy *fakeAutoEnrichPolicy) *approveHarne
 	if err != nil {
 		t.Fatalf("Insert bookdrop item: %v", err)
 	}
-	if err := bdropRepo.SetMetadata(ctx, item.ID,
-		"Dune", "Frank Herbert", "", "en", "", false, ""); err != nil {
-		t.Fatalf("SetMetadata: %v", err)
-	}
+	makeReady(t, bdropRepo, item.ID)
 
 	dispatch := &fakeEnrichDispatcher{}
 	svc := NewBookDropService(bdropRepo, libRepo, bookRepo, nil, nil, dispatch).
@@ -282,10 +294,7 @@ func TestApprovePlacesInsideAMigratedLocalLibrary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Insert bookdrop item: %v", err)
 	}
-	if err := bdropRepo.SetMetadata(ctx, item.ID,
-		"Dune", "Frank Herbert", "", "en", "", false, ""); err != nil {
-		t.Fatalf("SetMetadata: %v", err)
-	}
+	makeReady(t, bdropRepo, item.ID)
 
 	fileRepo := repo.NewFileRepo(d)
 	svc := NewBookDropService(bdropRepo, libRepo, repo.NewBookRepo(d), nil, nil,
@@ -352,10 +361,7 @@ func TestApproveFailsRatherThanCreateABookWithNoFilesRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Insert bookdrop item: %v", err)
 	}
-	if err := bdropRepo.SetMetadata(ctx, item.ID,
-		"Dune", "Frank Herbert", "", "en", "", false, ""); err != nil {
-		t.Fatalf("SetMetadata: %v", err)
-	}
+	makeReady(t, bdropRepo, item.ID)
 
 	// The files table already holds the location Approve will place at.
 	fileRepo := repo.NewFileRepo(d)

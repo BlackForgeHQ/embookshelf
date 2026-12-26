@@ -8,6 +8,7 @@ import {
 } from "react"
 import type { PDFDocumentProxy } from "pdfjs-dist"
 
+import { pageProgress } from "@/lib/locator"
 import { loadPdfjs } from "@/lib/pdfjs"
 
 export type PdfProgress = {
@@ -83,7 +84,9 @@ export const PdfReader = forwardRef<PdfReaderHandle, Props>(
       // eslint-disable-next-line react-hooks/exhaustive-deps -- boots the document once per url; including the render callbacks would destroy and reload the PDF on every parent render
     }, [url])
 
-    // Jump to initialPage once the container is mounted and doc is ready.
+    // Jump to initialPage once the container is mounted and doc is ready,
+    // and report it: landing where the reader left off is not a scroll the
+    // handler below would see as a change of page.
     useEffect(() => {
       if (!docInfo || initialScrollDone.current) return
       const target = Math.max(1, Math.min(docInfo.total, initialPage ?? 1))
@@ -92,7 +95,13 @@ export const PdfReader = forwardRef<PdfReaderHandle, Props>(
         requestAnimationFrame(() => scrollToPage(containerRef.current, target))
       }
       initialScrollDone.current = true
-    }, [docInfo, initialPage])
+      setCurrentPage(target)
+      onProgress?.({
+        page: target,
+        totalPages: docInfo.total,
+        percent: pageProgress(target - 1, docInfo.total),
+      })
+    }, [docInfo, initialPage, onProgress])
 
     useImperativeHandle(
       ref,
@@ -132,7 +141,7 @@ export const PdfReader = forwardRef<PdfReaderHandle, Props>(
             onProgress?.({
               page,
               totalPages: docInfo.total,
-              percent: (page - 1) / Math.max(1, docInfo.total - 1),
+              percent: pageProgress(page - 1, docInfo.total),
             })
           }
         }}

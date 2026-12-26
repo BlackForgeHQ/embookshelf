@@ -228,7 +228,9 @@ Two projections cannot be derived by a loop and are pinned by parity tests inste
 
 `model.editableFields`; the twelve fields of `EditableMetadata` declared once, with `IsZero`, `MergeEditable`, `Book.Editable()` and `Book.ApplyEditable()` derived from it rather than hand-walked. Each entry states how to test the field for empty, how to copy it, and how it projects on and off a `Book`.
 
-`published_date` is the one entry with **no** Book projection, and that is now stated rather than implied: `Book.PublishDate` is a `*time.Time`, so the layout conversion belongs at the boundary that knows the layout ([[Book patch]]'s `applyPublishDate`). Previously this showed up only as the field's absence from two of the four walkers, which reads like an oversight.
+Every field projects both ways (`FromBook`, `ToBook`), including the two a Book stores in another shape. `published_date` is text here and a date plus a year on the Book: a full date fills both, "1925" fills the year alone. `isbn` is one value here and two columns there, and `model.RouteISBN` decides which one by length.
+
+A staged [[BookDrop]] item and `fileproc.Metadata` embed the struct instead of listing the fields, so what [[Extract]] reads reaches the Book whole. `bookdrop_items` used to hold five of the twelve, and the other seven were read at ingest and lost at [[Approve]].
 
 **Distinct** from [[Book patch]], the second and wider editable surface: `BookPatch` also carries Format, Year, Rating, Palette, ISBN10, SeriesTotal, AgeRating, ContentRating, Pages and PublicReviews, none of which a [[Sidecar]] holds. What must not drift is the overlap — a parity test maps every editable field onto its `BookPatch` field, because a field the sidecar can carry that no patch can set is a field the edit UI cannot reach. `BookPatch.Apply`'s per-field branches were left in place: each carries its own normaliser (trim, clamp, de-duplicate), so folding them into the walk would relocate the rules rather than remove them.
 
@@ -241,7 +243,7 @@ Two projections cannot be derived by a loop and are pinned by parity tests inste
 Portable per-book metadata file at the LeafBook folder root. Two flavors:
 
 - `metadata.opf` (Calibre) — XML, **read-only** for compat.
-- `metadata.embookshelf.json` (native) — JSON, **read+write**. One file per Book, lives at `{library_root}/{Author}/{Title}/metadata.embookshelf.json` (per ADR-0003). Pre-existing per-file `<basename>.embookshelf.json` files are read once on re-scan but never written; new writes always emit the folder-root file.
+- `metadata.embookshelf.json` (native) — JSON, **read+write**. One file per Book, lives at `{library_root}/{Author}/{Title}/metadata.embookshelf.json` (per ADR-0003). Pre-existing per-file `<basename>.embookshelf.json` files are read but never written; new writes always emit the folder-root file.
 
 The earlier `.embookshelf.toml` sidecar is **dropped** — no read, no write, no migration.
 
@@ -257,9 +259,23 @@ Single rule: `inFileWritten == false → sidecar = full mirror`. `inFileWritten 
 
 Read path (ingest): file embedded → OPF (if present) → JSON, each layer overlays the previous, **lock-aware** (per-field `*_locked` flags shield DB values from re-extract). Write path (user edits): DB (canonical) → file embedded → JSON sidecar (EPUB cover+text rezip; PDF `/Info` text only; audio deferred). Each step is sequenced and atomic; scan skips re-extract when `files.content_hash` matches our recorded write (hash-stamp guard).
 
+Read at one place, BookDrop ingest; a [[Library scan]] reads none. A file in a folder of its own takes all three layers (`sidecar.Read`). A [[Loose file]] takes only its paired `<basename>.embookshelf.json` (`sidecar.ReadLoose`).
+
 ### BookDrop
 
-Pre-approval staging area; files land here before being approved into a Library. Each file becomes a row in `bookdrop_items` with extracted metadata + cover. Approving creates the `books` row and the `files` row.
+Pre-approval staging area; files land here before being approved into a Library. Each file becomes a row in `bookdrop_items` with the whole [[Editable field set]] and a cover. Approving creates the `books` row and the `files` row.
+
+### Loose file
+
+A staged file directly in the [[BookDrop]] root instead of in a folder of its own (`BookDropService.IsLoose`). Every upload is one. A folder-level [[Sidecar]] in the root names none of them, so it is ignored there; it used to be applied to every file in the root.
+
+### BookDrop transition
+
+`model.BookDropTransition`; one move of a staged item, with the states it may leave from. Every write of `bookdrop_items.state` is one of these, checked in the `UPDATE` itself, so whoever arrives late changes nothing: an item rejected while it was being read stays rejected, and a second job on an imported one stops.
+
+**Claim** is the move [[Approve]] makes before it touches the file. Of two approvals one imports and the other gets `ErrBookDropNotReviewable` (HTTP 409), and a [[Wipe BookDrop]] leaves the file alone. An import that fails puts the item back as it was found.
+
+An item nobody concluded is owed a job. `Redispatch` queues those at boot, and the watcher's next tick retries one the queue refused.
 
 ### Intake
 
@@ -276,6 +292,12 @@ The S3 drop zone: objects under `EMBOOKSHELF_S3_BOOKDROP_PREFIX` in the shared b
 ### Files row
 
 One entry in the `files` table per physical artifact tied to a `book_id`. Carries `location` (relative to `library.root`), `size`, `mtime`, `etag`, `content_hash` (sha256), `format`.
+
+### Book location
+
+Where a Book lives, decided by the [[Files row]] of its [[Primary file / primary format]]. `books.path`, `books.folder_path` and the [[Markdown rendition]]'s location follow from that row, and `repo.FileRepo.Move` writes all of them in one transaction. Both movers go through it: the [[Folder renamer]], and [[Relocate by hash]] after a rename made outside the app. They used to write different subsets, so an edit after an outside rename aimed at a folder that was gone.
+
+A location that is absolute (ADR-0030) names no folder in the library, so it leaves the Book as it is.
 
 ### Tier
 
@@ -315,7 +337,7 @@ The name `LocateBook` ([[OpenBook]]) gives a book's bytes before opening them, s
 
 ### Reconcile
 
-`scan.Reconcile(ctx, ReconcileInput) (ReconcileReport, error)`; the drift policy itself, over one seam — `scan.FileState`, five methods on the files table (list by library, get by content hash, update location, mark missing, clear missing). Acts on all four Differ buckets: **New** entries go to [[Relocate by hash]]; **Missing** entries are soft-flagged via `MarkMissing` for the 24h purge sweeper, skipping rows this same scan relocated and rows already flagged; **Changed** and **Unchanged** are no-ops apart from clearing `missing_since` on reappearance. Reading the files table and walking return errors; per-row write failures are logged and skipped.
+`scan.Reconcile(ctx, ReconcileInput) (ReconcileReport, error)`; the drift policy itself, over one seam — `scan.FileState`, four methods on the files table (list by library, update location, mark missing, clear missing). Acts on all four Differ buckets: **New** entries go to [[Relocate by hash]]; **Missing** entries are soft-flagged via `MarkMissing` for the 24h purge sweeper, skipping rows this same scan relocated and rows already flagged; **Changed** and **Unchanged** are no-ops apart from clearing `missing_since` on reappearance. Reading the files table and walking return errors; per-row write failures are logged and skipped.
 
 **The walk is a function Reconcile calls, not a listing it is handed, because the order is part of the policy: the files snapshot must be taken *before* the walk starts.** Bookdrop places a book's bytes and only then inserts its row (`BookDropService.Approve`), so the two straddle a walk that has already passed the destination folder — snapshot afterwards and that row is present while the walk that could not have seen the file says Missing, so it gets flagged and the 24h sweeper deletes it: a [[Book]] with no [[Files row]] pointing at bytes that are right there, the #264 shape again. Snapshot first and the row is simply not in it, so it cannot be classified at all and the next scan picks it up. Scans are admin-triggered with no periodic timer, so "some later scan will clear the flag" is not a guarantee. Pinned DB-free by `TestReconcileIgnoresARowCreatedDuringTheWalk`, which inserts mid-walk exactly where Approve does.
 
@@ -335,7 +357,9 @@ A row is matched in **either vocabulary `files.location` is written in**: the li
 
 ### Relocate by hash
 
-`scan.RelocateByHash`; for a New walk entry, hashes the bytes and queries `Files.GetByContentHash` in the same library. On hit, updates the existing `files.location` to the new path — the rename safety net under ADR-0018. On miss, returns without side effect; scan is never an ingest path.
+`scan.RelocateByHash`; for a New walk entry, hashes the bytes and looks for them among the rows **this scan found Missing** — the rename safety net under ADR-0018. On a hit the row moves to the new path, its missing flag is cleared, and the [[Book location]] follows. On a miss, returns without side effect; scan is never an ingest path.
+
+Only Missing rows are candidates. A file that still walks has not been renamed, so a new entry with its bytes is a copy, and following the copy would move the Book into whatever folder the copy is in. Each row takes at most one entry, so two Books with the same bytes do not land on one file.
 
 Returns `scan.Relocated`, the set of row ids it moved, because the Missing pass has to skip them: the location a relocated row used to live at also comes back Missing in the same scan, and flagging it would undo the relocate one line later. That coupling is why this lived inline in `task.LibraryScan` for as long as this entry claimed otherwise.
 
@@ -415,7 +439,7 @@ A work function is `func(ctx, args, jobs.Attempt) error`. The attempt — River'
 
 ### Approve
 
-`BookDropService.Approve`; the orchestration that turns a `bookdrop_items` row into a `books` row + `files` row + cover. Five side effects in sequence, then the [[Auto-enrich]] trigger: Approve reads the `METADATA_AUTO_ENRICH` setting itself and, when it is on, dispatches a `bookdrop.auto_enrich` job through its injected `jobs.Enqueuer` rather than running the fan-out inline. The decision belongs to Approve, so every caller — the HTTP endpoint, the queue, a CLI — gets it; it used to live in the approve handler, which meant only HTTP callers enriched and the approve response waited on the providers. Degrades closed on a settings read error, and a refused dispatch is logged, never fatal — the books row is already committed.
+`BookDropService.Approve`; the orchestration that turns a `bookdrop_items` row into a `books` row + `files` row + cover. Five side effects in sequence, then the [[Auto-enrich]] trigger: Approve reads the `METADATA_AUTO_ENRICH` setting itself and, when it is on, dispatches a `bookdrop.auto_enrich` job through its injected `jobs.Enqueuer` rather than running the fan-out inline. The decision belongs to Approve, so every caller — the HTTP endpoint, the queue, a CLI — gets it; it used to live in the approve handler, which meant only HTTP callers enriched and the approve response waited on the providers. Degrades closed on a settings read error, and a refused dispatch is logged, never fatal — the books row is already committed. The item is claimed first and released if the import fails; see [[BookDrop transition]].
 
 ### Bookdrop ingest
 
@@ -517,7 +541,7 @@ Reading the adapter choice off `Library.BackendID` is a known defect (#265), not
 
 ### Effects
 
-`service.Effects{DB, InFileFormat, Sidecar, FolderRename}`; the plan returned by `decideEffects(trigger, handle, format, fieldChanges)`. Encodes the trigger × backend × field-changed matrix from ADR-0001 §3 + ADR-0003 §6. `FolderRename = true` iff trigger ∈ {manual_edit, apply_enrichment} AND backend == local AND `Author` or `Title` changed. Pure function — no I/O — so combinations are scenario-tested without standing up storage or repos.
+`service.Effects{DB, InFileFormat, Sidecar, FolderRename}`; the plan returned by `decideEffects(trigger, handle, format, fieldChanges)`. Encodes the trigger × backend × field-changed matrix from ADR-0001 §3 + ADR-0003 §6. `FolderRename = true` iff trigger ∈ {manual_edit, apply_enrichment} AND the Book's folder is not the one its `Author` and `Title` name. That compares with where the folder is, not with the previous values, so an edit of any field also migrates a flat-layout Book, retries a rename that failed, and moves back a folder renamed by hand. Pure function — no I/O — so combinations are scenario-tested without standing up storage or repos.
 
 ### Outcome
 
@@ -555,15 +579,17 @@ The highest-priority supported file inside a LeafBook (EPUB > PDF > CBZ > AZW3 >
 
 ### Folder renamer
 
-`service.FolderRenamer` (`service/folder_renamer.go`); the module that moves a Book's bytes so its location matches its metadata. One entry point — `Relocate(ctx, book, handle, oldFolder, newFolder) RenameOutcome` — and its own dependencies (`RenameStore`, `RenameFileStore`, the [[Pending orphan]] queue, the grace window), so the write pipeline calls it across the `Renamer` seam without reaching into shared internals (#256). Invoked by `MetadataWriter` after the DB → in-file → sidecar steps, when `Author` or `Title` change via a `manual_edit` or `apply_enrichment` trigger. The move itself is `Storage.MovePrefix(oldPrefix, newPrefix)` — one operation, two adapters: local renames the directory atomically, S3 copies each key and leaves the sources for the [[Pending orphan]] sweeper. `auto_enrichment` and scan re-extract never rename — DB drifts from disk, accepted.
+`service.FolderRenamer` (`service/folder_renamer.go`); the module that moves a Book's bytes so its location matches its metadata. One entry point — `Relocate(ctx, book, handle, newFolder) RenameOutcome` — and its own dependencies (`RenameFileStore`, the [[Pending orphan]] queue, the grace window), so the write pipeline calls it across the `Renamer` seam without reaching into shared internals (#256). Invoked by `MetadataWriter` after the DB → in-file → sidecar steps, when `Author` or `Title` change via a `manual_edit` or `apply_enrichment` trigger. The move itself is `Storage.MovePrefix(oldPrefix, newPrefix)` — one operation, two adapters: local renames the directory atomically, S3 copies each key and leaves the sources for the [[Pending orphan]] sweeper. `auto_enrichment` and scan re-extract never rename — DB drifts from disk, accepted.
 
 The adapter owns the mechanics, the renamer owns the transaction and the policy. The `MoveResult{Written, Reclaim}` report crosses the `storage.PrefixMover` extension (`MovePrefixDetailed`), not the shared interface — only a copy-based backend has one to give, and only this caller has a use for it (#345); the shared `MovePrefix` returns a bare error. The report exists rather than adapter-side compensation because rollback here means a DB transaction and the adapter has none: `Written` is what it created (reclaim these if your transaction fails), `Reclaim` is what still exists at the source (schedule these once it commits). Collision probing, the fails-closed refusals — no orphan queue, or a backend on this path without the extension — and the grace windows all stay with the renamer rather than with the adapter.
 
-Moving a flat-layout Book into the layout for the first time is **not** a rename: a rename moves a folder that exists, the migration builds a Book its first folder out of files sitting loose at the library root beside other Books' files — which is why it moves file rows one at a time and cannot be a prefix move. The two shared a function and the word "rename" and nothing else (#212). Which one a Book gets is `Relocate`'s dispatch — an empty `oldFolder` is a flat-layout Book — and that ordering decision is stated there and nowhere else.
+Moving a flat-layout Book into the layout for the first time is **not** a rename: a rename moves a folder that exists, the migration builds a Book its first folder out of files sitting loose at the library root beside other Books' files — which is why it moves file rows one at a time and cannot be a prefix move. The two shared a function and the word "rename" and nothing else (#212). Which one a Book gets is `Relocate`'s dispatch, read from the [[Book location]]: a primary file at the library root is a flat-layout Book.
+
+Both backends move the folder whole, so a folder that also holds another Book's files is not moved (`FolderSharer`). A local rename whose database write is refused is undone on disk.
 
 ### Rename outcome
 
-`service.RenameOutcome{Done, Folder, Declined, Err}`; what one rename or migration attempt did. Three answers, not two. **Declined** is the ordinary case — nothing to move, the target already correct, a degraded deployment with no orphan queue — and is logged at debug. **Err** is a rename that broke partway: the bytes are where they were and the book is still readable at its old path, so it is still not a `StepFailure`, but it is now logged as the failure it is. `Folder` can differ from the folder asked for, because a collision with another Book sharing Author+Title gets a numbered suffix. The pipeline previously kept a boolean and could not tell the first two apart, which is why an edit that renamed nothing looked exactly like an edit whose rename failed.
+`service.RenameOutcome{Done, Folder, Declined, Err}`; what one rename or migration attempt did. Three answers, not two. **Declined** is the ordinary case — nothing to move, the target already correct, a folder shared with another Book, a degraded deployment with no orphan queue — and is logged at debug. **Err** is a rename that broke partway: the bytes are where they were and the book is still readable at its old path, so it is still not a `StepFailure`, but it is now logged as the failure it is. `Folder` can differ from the folder asked for, because a collision with another Book sharing Author+Title gets a numbered suffix. The pipeline previously kept a boolean and could not tell the first two apart, which is why an edit that renamed nothing looked exactly like an edit whose rename failed.
 
 ### Lazy layout migration
 
@@ -571,7 +597,7 @@ Existing libraries keep their current shape. Place-time uses the new layout for 
 
 ### Extract
 
-`fileproc.ExtractBook(ctx, store, src, format, key) Metadata`; shared extraction primitive returning format metadata + cover bytes + audio fields + sidecar overlay. Sole consumer is the bookdrop ingest path — under ADR-0018, scan never extracts. It used to return its own `ExtractResult`, a 12-field structural copy of `Metadata` with one consumer; the copy was deleted and the audio-field gate (zeroed for non-audio formats) moved inside (#335).
+`fileproc.ExtractBook(ctx, src, format, key, side) (Metadata, error)`; shared extraction primitive returning format metadata + cover bytes + audio fields, with the [[Sidecar]] the caller read laid over it. The caller reads the sidecar because which ones name a file depends on where it is ([[Loose file]]). Sole consumer is the bookdrop ingest path — under ADR-0018, scan never extracts. It used to return its own `ExtractResult`, a 12-field structural copy of `Metadata` with one consumer; the copy was deleted and the audio-field gate (zeroed for non-audio formats) moved inside (#335).
 
 Lived in its own `internal/extractor/` package until it had one caller and no second consumer: ADR-0018 made BookDrop the only ingest path, and a one-adapter seam is a hypothetical one. Its cost was visible in `formatToPath`, which synthesized fake filenames (`"x.epub"`) so it could feed an extension-keyed dispatcher a format slug — a module converting its own input backwards to satisfy the interface it wrapped. Folding it into `fileproc` puts it where format dispatch already lives and replaces that inverse mapping with [[DispatchFormat]].
 
@@ -710,6 +736,14 @@ One of the ways a single Book can be consumed: its text, or its generated narrat
 Introduced because `books.format` stops being the reader's dispatch key. `books.format` remains the *primary* format cache (`EPUB` outranks `MP3`, so a narrated EPUB stays `EPUB`), and `read.$id.tsx` dispatches on the rendition the user selected instead. Flipping `books.format` to `MP3` would have made every downstream surface work untouched and was rejected as destructive: the book stops being readable as text, the in-file embed retargets to a format with no embed path, and Send-to-Kindle's [[Eligible format]] gate turns the button off.
 
 The hazard worth knowing: several call sites still branch on `book.format`, and after this they are answering a subtly different question than the one they appear to. Reading and listening share one progress value, bridged by the [[Alignment map]].
+
+### Reading session
+
+`useReadingSession` (`ui/src/hooks/useReadingSession.ts`); one sitting with a book: whether it opened (`opening`, `open`, `failed`), where the reader is, and when that is written. The four reader shells pass on what their renderer says (`opened`, `fail`, `report`) and show `phase` and `position`; none keeps a copy of its own.
+
+The saved position stands until the renderer reports, and the last known progress stands whenever a renderer knows the place but not how far through it is, which is an EPUB until it has been indexed. `fail` counts only while opening: one comic page that will not load is not a book that will not open. How far a page is through a paged book is `pageProgress` in `lib/locator.ts`, and a one-page book is finished by being open.
+
+**Distinct** from a shared shell, which ADR-0029 rejects: the session knows no format, no imperative handle and no layout. **Distinct** from `reading_sessions`, the time-spent rows behind the reading stats.
 
 ### Narratable format
 
@@ -881,7 +915,7 @@ Formerly *PDF class*. What a PDF's bytes can give, answered **per page** inside 
 
 ### Markdown rendition
 
-The markdown produced from a book's file by the [[Converter extension]] — a derived artifact in the sense of [[Rendition]], stored as a file through `storage.Storage` beside the book, tracked by a DB row carrying the source [[Content hash]], the converter version and — for a PDF — the [[Page record]]. When the recorded hash no longer matches the book's current file, the rendition is stale, labelled, never silently reused as current. Consumed by AI features (reading guides, tagging, future retrieval); the planned markdown → EPUB stage reads it too.
+The markdown produced from a book's file by the [[Converter extension]] — a derived artifact in the sense of [[Rendition]], stored as a file through `storage.Storage` beside the book, tracked by a DB row carrying the source [[Content hash]], the converter version and — for a PDF — the [[Page record]]. When the recorded hash no longer matches the book's current file, the rendition is stale, labelled, never silently reused as current. Consumed by AI features (reading guides, tagging, future retrieval); the markdown → EPUB stage reads it too. It moves with the [[Book location]] and is deleted with the Book. A ready one whose file is gone is requested again.
 
 ### Rendition lifecycle
 
@@ -897,7 +931,7 @@ The markdown produced from a book's file by the [[Converter extension]] — a de
 
 ### Derived artifact placement
 
-`service.DerivedKind` + `LibraryHandle.DerivedKey` / `PlaceDerived(kind)`; the one key derivation and one placement entry point for everything generated *from* a book — markdown, generated EPUB, narration. The key is the book's own folder (`books.folder_path` when set, `{Author}/{Title}` otherwise), named after the book; the kind selects only the extension and the stored format, the two facts the three placements ever differed by. Deliberately `PlaceAt`, never `Placer.Place`: the book's folder already exists, and Placer would answer that with a "Title (2)" sibling scan reads as a second book.
+`service.DerivedKind` + `LibraryHandle.DerivedKey` / `PlaceDerived(kind)`; the one key derivation and one placement entry point for everything generated *from* a book — markdown, generated EPUB, narration. The first generation goes in the book's own folder (the [[Book location]]'s, or `{Author}/{Title}` for a book with none), named after the book. A later one overwrites the one before it where it is, so it keeps its filename after a retitle. The kind selects only the extension and the stored format, the two facts the three placements ever differed by. Deliberately `PlaceAt`, never `Placer.Place`: the book's folder already exists, and Placer would answer that with a "Title (2)" sibling scan reads as a second book.
 
 ### Book operations
 

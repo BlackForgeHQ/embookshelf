@@ -5,7 +5,6 @@ package repo
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -415,92 +414,6 @@ func (r *BookRepo) ListMissingCoverHash(ctx context.Context, batchSize int) ([]m
 func (r *BookRepo) Delete(ctx context.Context, id string) error {
 	const qPG = `DELETE FROM books WHERE id = $1`
 	return execOne(ctx, r.db.SQL, qPG, id)
-}
-
-// SetFolderPath updates the books.folder_path + books.path for a book.
-// Used by MetadataWriter after a successful folder rename so the DB
-// reflects the new on-disk location. An empty folderPath is stored as
-// NULL (legacy flat-layout sentinel). Path is rewritten in tandem so
-// callers fetching the book see the new file location.
-func (r *BookRepo) SetFolderPath(ctx context.Context, bookID, folderPath, path string) error {
-	var folderArg any
-	if folderPath != "" {
-		folderArg = folderPath
-	}
-	const qPG = `
-		UPDATE books SET folder_path = $2, path = $3, updated_at = now()
-		WHERE id = $1 AND deleted_at IS NULL
-	`
-	return execOne(ctx, r.db.SQL, qPG, bookID, folderArg, path)
-}
-
-// FileLocationUpdate is one row mutation for RenameFolderTx: the
-// files.id whose location should be rewritten and the new
-// library-relative location to store.
-type FileLocationUpdate struct {
-	FileID   string
-	Location string
-}
-
-// RenameFolderTxArgs bundles the inputs for RenameFolderTx — the
-// single-transaction DB swap that finalises an S3 folder rename per
-// ADR-0005. Files are updated row-by-row inside the tx; orphans are
-// inserted in the same tx so the sweeper either sees the post-rename
-// state or none of it.
-type RenameFolderTxArgs struct {
-	BookID    string
-	NewFolder string
-	NewPath   string
-	Files     []FileLocationUpdate
-	Orphans   []PendingOrphanInsert
-}
-
-// RenameFolderTx applies the post-copy DB swap atomically:
-//   - rewrites every files.location supplied,
-//   - sets books.folder_path + books.path,
-//   - enqueues old keys into pending_orphans for the sweeper.
-//
-// All three happen in one COMMIT so the sweeper either sees the
-// post-rename state or never sees the orphan rows at all. On any
-// step error the tx rolls back; the caller is responsible for
-// scheduling cleanup of half-rename garbage on the storage side
-// via a separate short-grace orphan insert.
-func (r *BookRepo) RenameFolderTx(ctx context.Context, args RenameFolderTxArgs) error {
-	tx, err := r.db.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	const qFilePG = `UPDATE files SET location = $1 WHERE id = $2`
-	for _, f := range args.Files {
-		if _, err := tx.ExecContext(ctx, qFilePG, f.Location, f.FileID); err != nil {
-			return fmt.Errorf("update files.location for %s: %w", f.FileID, err)
-		}
-	}
-
-	var folderArg any
-	if args.NewFolder != "" {
-		folderArg = args.NewFolder
-	}
-	const qBookPG = `
-		UPDATE books SET folder_path = $2, path = $3, updated_at = now()
-		WHERE id = $1 AND deleted_at IS NULL
-	`
-	if err := execOne(ctx, tx, qBookPG, args.BookID, folderArg, args.NewPath); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return ErrNotFound
-		}
-		return fmt.Errorf("update books folder_path: %w", err)
-	}
-
-	if len(args.Orphans) > 0 {
-		if err := insertPendingOrphansInTx(ctx, tx, args.Orphans); err != nil {
-			return fmt.Errorf("enqueue pending_orphans: %w", err)
-		}
-	}
-
-	return tx.Commit()
 }
 
 // The SET list and its argument accessors come out of one walk over the

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blackforge/embookshelf/internal/db"
 	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/repo"
 	"github.com/blackforge/embookshelf/internal/repo/repotest"
@@ -87,8 +88,7 @@ func TestFileRepo_crud(t *testing.T) {
 		t.Fatal("ExistsByLocation: should be false for missing file")
 	}
 
-	// --- 4. GetByContentHash returns multiple ---
-	// Hash two different files with the same content so they share a hash.
+	// --- 4. Two rows may hold the same content ---
 	h := sha256.Sum256([]byte("shared content"))
 	hashBytes := h[:]
 
@@ -110,31 +110,12 @@ func TestFileRepo_crud(t *testing.T) {
 		LastScanned: now,
 		ContentHash: hashBytes,
 	}
-	ins2, err := fr.Insert(ctx, f2)
-	if err != nil {
+	if _, err := fr.Insert(ctx, f2); err != nil {
 		t.Fatalf("Insert f2: %v", err)
 	}
-	ins3, err := fr.Insert(ctx, f3)
-	if err != nil {
+	if _, err := fr.Insert(ctx, f3); err != nil {
 		t.Fatalf("Insert f3: %v", err)
 	}
-	byHash, err := fr.GetByContentHash(ctx, hashBytes)
-	if err != nil {
-		t.Fatalf("GetByContentHash: %v", err)
-	}
-	if len(byHash) != 2 {
-		t.Fatalf("GetByContentHash len=%d want 2", len(byHash))
-	}
-	ids := map[string]bool{ins2.ID: true, ins3.ID: true}
-	for _, r := range byHash {
-		if !ids[r.ID] {
-			t.Fatalf("GetByContentHash returned unexpected ID %q", r.ID)
-		}
-		if !bytes.Equal(r.ContentHash, hashBytes) {
-			t.Fatalf("GetByContentHash content_hash mismatch")
-		}
-	}
-
 	// --- 5. SetContentHash transitions NULL → set ---
 	// ListPendingHash should return the file we inserted without a hash.
 	pending, err := fr.ListPendingHash(ctx, 10)
@@ -382,5 +363,109 @@ func TestFileRepo_crud(t *testing.T) {
 	err = fr.UpdateLocation(ctx, conflictTarget.ID, "move/dest.epub")
 	if !errors.Is(err, repo.ErrFileLocationTaken) {
 		t.Fatalf("UpdateLocation conflict: got %v, want ErrFileLocationTaken", err)
+	}
+}
+
+// Move is the one write of where a book lives: the caller names files
+// rows, and the book's folder and its Markdown rendition follow the
+// primary one.
+func TestFileRepo_MoveTakesTheBookAndItsRenditionAlong(t *testing.T) {
+	d := repotest.New(t)
+	ctx := context.Background()
+	fr := repo.NewFileRepo(d)
+	br := repo.NewBookRepo(d)
+	renditions := repo.NewBookMarkdownRenditionRepo(d)
+	orphans := repo.NewPendingOrphanRepo(d)
+
+	lib, err := repo.NewLibraryRepo(d).CreateLibrary(ctx, "Moved", "moved", "/tmp/moved", nil)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	folder := "Abe/Dunes"
+	book, err := br.CreatePlaced(ctx, model.Book{
+		LibraryID: lib.ID, Title: "Dunes", Author: "Abe", Format: "PDF",
+		Path: folder + "/dunes.pdf", FolderPath: &folder,
+	}, model.File{Location: folder + "/dunes.pdf", Mtime: time.Now()})
+	if err != nil {
+		t.Fatalf("CreatePlaced: %v", err)
+	}
+	narration, err := fr.Insert(ctx, model.File{
+		LibraryID: lib.ID, BookID: book.ID, Location: folder + "/Dunes.mp3", Format: "MP3", Mtime: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("Insert narration: %v", err)
+	}
+	if err := renditions.Start(ctx, book.ID); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := renditions.MarkReady(ctx, book.ID, folder+"/Dunes.md", 1, model.PageCoverage{}, nil, "v1"); err != nil {
+		t.Fatalf("MarkReady: %v", err)
+	}
+	files, err := fr.ListByBook(ctx, book.ID)
+	if err != nil {
+		t.Fatalf("ListByBook: %v", err)
+	}
+	pdf := files[0].ID
+	if pdf == narration.ID {
+		pdf = files[1].ID
+	}
+
+	// check reads all three records of where the book is.
+	check := func(step, wantFolder, wantPath, wantMarkdown string) {
+		t.Helper()
+		got, err := br.GetByID(ctx, "", book.ID)
+		if err != nil {
+			t.Fatalf("%s: GetByID: %v", step, err)
+		}
+		gotFolder := ""
+		if got.FolderPath != nil {
+			gotFolder = *got.FolderPath
+		}
+		md, err := renditions.GetByBookID(ctx, book.ID)
+		if err != nil {
+			t.Fatalf("%s: GetByBookID: %v", step, err)
+		}
+		if gotFolder != wantFolder || got.Path != wantPath || md.Location != wantMarkdown {
+			t.Errorf("%s: folder=%q path=%q markdown=%q, want %q %q %q",
+				step, gotFolder, got.Path, md.Location, wantFolder, wantPath, wantMarkdown)
+		}
+	}
+
+	// A second file moving is not the book moving.
+	if err := fr.UpdateLocation(ctx, narration.ID, "Elsewhere/Dunes.mp3"); err != nil {
+		t.Fatalf("UpdateLocation: %v", err)
+	}
+	check("narration moved", folder, folder+"/dunes.pdf", folder+"/Dunes.md")
+
+	// The primary one is.
+	if err := fr.Move(ctx, []repo.FileLocationUpdate{{FileID: pdf, Location: "Abe/The Dunes/dunes.pdf"}},
+		[]repo.PendingOrphanInsert{{LibraryID: lib.ID, Key: folder + "/dunes.pdf", EligibleAt: time.Now(), Reason: repo.ReasonOrphanRename}},
+	); err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+	check("primary moved", "Abe/The Dunes", "Abe/The Dunes/dunes.pdf", "Abe/The Dunes/Dunes.md")
+	due, err := orphans.SelectDue(ctx, time.Now().Add(time.Minute), 10)
+	if err != nil || len(due) != 1 {
+		t.Errorf("orphans = %v (err %v), want the key left behind", due, err)
+	}
+
+	// A refused move changes nothing, whichever file is refused.
+	err = fr.Move(ctx, []repo.FileLocationUpdate{
+		{FileID: pdf, Location: "Abe/Third/dunes.pdf"},
+		{FileID: narration.ID, Location: "Abe/Third/dunes.pdf"},
+	}, nil)
+	if !errors.Is(err, repo.ErrFileLocationTaken) {
+		t.Fatalf("Move onto a taken location: err = %v, want ErrFileLocationTaken", err)
+	}
+	check("refused", "Abe/The Dunes", "Abe/The Dunes/dunes.pdf", "Abe/The Dunes/Dunes.md")
+
+	// A file at the library root is the flat layout, whose folder is NULL.
+	if err := fr.UpdateLocation(ctx, pdf, "dunes.pdf"); err != nil {
+		t.Fatalf("UpdateLocation to the root: %v", err)
+	}
+	check("moved to the root", "", "dunes.pdf", "Dunes.md")
+
+	if err := fr.UpdateLocation(ctx, db.NewID(), "nowhere.epub"); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("moving a row that is gone: err = %v, want ErrNotFound", err)
 	}
 }

@@ -41,18 +41,18 @@ const (
 
 // BookMetadataWriter is the slice of *repo.BookRepo MetadataWriter
 // needs. Defined here so tests can fake it without standing up a DB.
-// The rename-side book writes (SetFolderPath, RenameFolderTx) belong
-// to the FolderRenamer's RenameStore, not here.
+// Where the book lives is not written here: that is the FolderRenamer's,
+// through FileRepo.Move.
 type BookMetadataWriter interface {
 	UpdateMetadata(ctx context.Context, b model.Book) error
 }
 
 // Renamer is the pipeline's view of the folder-rename module: one call
-// with the Book, its handle and the folder delta; a RenameOutcome back.
-// The migrate-vs-rename dispatch, collision probing and rollback policy
-// are all the module's own business.
+// with the Book, its handle and the folder it belongs in; a RenameOutcome
+// back. Where the Book is now, the migrate-vs-rename dispatch, collision
+// probing and rollback policy are all the module's own business.
 type Renamer interface {
-	Relocate(ctx context.Context, b model.Book, handle *LibraryHandle, oldFolder, newFolder string) RenameOutcome
+	Relocate(ctx context.Context, b model.Book, handle *LibraryHandle, newFolder string) RenameOutcome
 }
 
 // SidecarWriterFor is the slice of *sidecar.Writer we depend on.
@@ -67,8 +67,7 @@ type SidecarWriterFor interface {
 type EmbedderDispatcher func(format string) (fileproc.Embedder, error)
 
 // FileMetadataRepo is the slice of *repo.FileRepo we depend on.
-// Defined here so tests can fake it. The rename-side file writes
-// (UpdateLocation) belong to the FolderRenamer's RenameFileStore.
+// Defined here so tests can fake it.
 type FileMetadataRepo interface {
 	SetContentHash(ctx context.Context, fileID string, hash []byte, size int64, mtime time.Time) error
 }
@@ -382,7 +381,7 @@ func (w *MetadataWriter) Write(ctx context.Context, b model.Book, trigger Trigge
 		// One call: whether this is a rename or the flat-layout
 		// migration of ADR-0003 §5 is the renamer's dispatch, not the
 		// pipeline's.
-		res := w.deps.Renamer.Relocate(ctx, b, handle, oldFolder, newFolder)
+		res := w.deps.Renamer.Relocate(ctx, b, handle, newFolder)
 
 		switch {
 		case res.Done:
@@ -507,9 +506,7 @@ func (w *MetadataWriter) embedAndStamp(ctx context.Context, b model.Book, handle
 		return err
 	}
 	defer func() { _ = src.Close() }()
-	em := b.Editable()
-	em.PublishedDate = dateString(b.PublishDate)
-	in := fileproc.EmbedInput{EditableMetadata: em}
+	in := fileproc.EmbedInput{EditableMetadata: b.Editable()}
 	out, err := emb.Embed(ctx, src, in)
 	if err != nil {
 		slog.Warn("metadata writer: embed", "book_id", b.ID, "format", b.Format, "err", err)
@@ -539,20 +536,9 @@ func (w *MetadataWriter) writeSidecar(ctx context.Context, b model.Book, handle 
 	// sidecar.KeyFor directly: the derivation rule has one home and the
 	// handle stopped restating it (#346).
 	key := sidecar.KeyFor(handle.StorageKey(b.Path))
-	side := b.Editable()
-	side.PublishedDate = dateString(b.PublishDate)
-	if err := w.deps.Sidecar.Write(ctx, handle.Storage, key, side, mode, b.Format); err != nil {
+	if err := w.deps.Sidecar.Write(ctx, handle.Storage, key, b.Editable(), mode, b.Format); err != nil {
 		slog.Warn("metadata writer: sidecar write", "book_id", b.ID, "key", key, "err", err)
 		return err
 	}
 	return nil
-}
-
-// dateString formats a *time.Time for the sidecar's PublishedDate
-// string field. Returns "" when t is nil.
-func dateString(t *time.Time) string {
-	if t == nil {
-		return ""
-	}
-	return t.Format("2006-01-02")
 }

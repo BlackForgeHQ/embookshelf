@@ -2,30 +2,17 @@
 
 package provider
 
-import "strings"
+import (
+	"strings"
 
-// normalizeISBN strips hyphens, spaces, and lowercases the trailing X
-// check character into uppercase. Returns "" when nothing usable
-// remains.
-func normalizeISBN(s string) string {
-	out := make([]byte, 0, len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= '0' && c <= '9':
-			out = append(out, c)
-		case c == 'x' || c == 'X':
-			out = append(out, 'X')
-		}
-	}
-	return string(out)
-}
+	"github.com/blackforge/embookshelf/internal/model"
+)
 
 // toISBN10 returns the ISBN-10 form of the given ISBN. Accepts ISBN-10
 // directly or the 978-prefixed ISBN-13 variant; anything else returns
 // "". Used by the Amazon cover provider, which keys off ISBN-10.
 func toISBN10(s string) string {
-	n := normalizeISBN(s)
+	n := model.NormalizeISBN(s)
 	switch len(n) {
 	case 10:
 		return n

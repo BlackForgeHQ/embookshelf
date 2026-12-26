@@ -294,6 +294,8 @@ func buildServices(ctx context.Context, w wiring, r repos) (services, error) {
 		Resolver:        w.resolver,
 		NewPlacer:       service.DefaultPlacerBuilder(w.resolver),
 		Files:           r.file,
+		Renditions:      r.rendition,
+		Folders:         r.file,
 		Orphans:         r.pendingOrphans,
 		PresignTTL:      w.cfg.PresignTTL,
 		PresignFallback: w.cfg.PresignFallback,
@@ -318,7 +320,6 @@ func buildServices(ctx context.Context, w wiring, r repos) (services, error) {
 		renameGrace = max(2*w.cfg.PresignTTL, time.Hour)
 	}
 	folderRenamer := service.NewFolderRenamer(service.FolderRenamerDeps{
-		Store:   r.book,
 		Files:   r.file,
 		Orphans: r.pendingOrphans,
 		Grace:   renameGrace,

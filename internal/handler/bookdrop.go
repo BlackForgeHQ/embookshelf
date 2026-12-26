@@ -253,9 +253,10 @@ func (h *Handler) BookDropApprove(c *gin.Context, userID string) {
 		switch {
 		case errors.Is(err, repo.ErrNotFound):
 			writeError(c, http.StatusNotFound, "bookdrop item not found")
+		case errors.Is(err, service.ErrBookDropNotReviewable):
+			writeError(c, http.StatusConflict, service.ErrBookDropNotReviewable.Error())
 		default:
-			// Service returns typed errors only for "not found"; other
-			// failures are generic. Log + 500 keeps us from leaking
+			// Other failures are generic. Log + 500 keeps us from leaking
 			// guardrail strings.
 			writeServerError(c, "bookdrop approve", err)
 		}
@@ -400,6 +401,10 @@ func (h *Handler) BookDropReject(c *gin.Context, _ string) {
 	if err := h.bookdrop.Reject(c.Request.Context(), id); err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
 			writeError(c, http.StatusNotFound, "bookdrop item not found")
+			return
+		}
+		if errors.Is(err, service.ErrBookDropNotReviewable) {
+			writeError(c, http.StatusConflict, service.ErrBookDropNotReviewable.Error())
 			return
 		}
 		writeServerError(c, "bookdrop reject", err)

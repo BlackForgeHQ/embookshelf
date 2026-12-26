@@ -36,28 +36,29 @@ func DispatchFormat(format string) (Processor, error) {
 }
 
 // ExtractBook runs the format-specific Processor against an open Source,
-// reads any Sidecar at the same key, and returns the merged Metadata. No
-// DB, no queue, no service dependencies — just the I/O on src and store.
+// overlays the Sidecar the caller read for it, and returns the merged
+// Metadata. No DB, no queue, no service dependencies — just the I/O on
+// src. Which sidecars name this file depends on where the file is, which
+// the caller knows and a key does not say.
+//
+// Every non-empty Sidecar field wins over the extracted one. The fields
+// that come from the bytes themselves (cover, duration, format) are not
+// in the editable set, so a Sidecar cannot reach them.
+//
 // Sole consumer is the BookDrop ingest path — under ADR-0018, Library
 // scan never extracts. (It used to return its own 12-field copy of
 // Metadata; the copy carried one consumer and no behaviour — #335.)
 //
 // The file's own extension wins over the caller's format slug when the
 // key carries one, because the key is what the bytes actually are; the
-// slug is what a row claims they are. store may be nil and key may be
-// empty when the caller wants no Sidecar overlay. The returned Format is
-// the caller's slug when one was given, the key-resolved format
-// otherwise.
-//
-// Errors are returned for transient failures (open, extract). A missing
-// Sidecar is not an error — the result simply lacks the overlay. A
-// malformed one is logged at the Sidecar layer and treated as absent.
+// slug is what a row claims they are. The returned Format is the
+// caller's slug when one was given, the key-resolved format otherwise.
 func ExtractBook(
 	ctx context.Context,
-	store storage.Storage,
 	src storage.Source,
 	format string,
 	key string,
+	side sidecar.Sidecar,
 ) (Metadata, error) {
 	if src == nil {
 		return Metadata{}, errors.New("fileproc: nil source")
@@ -76,11 +77,7 @@ func ExtractBook(
 		return Metadata{}, fmt.Errorf("extract: %w", err)
 	}
 
-	if store != nil && key != "" {
-		if sc, sErr := sidecar.Read(ctx, store, key); sErr == nil && !sc.IsZero() {
-			meta = layerSidecar(meta, sc)
-		}
-	}
+	meta.EditableMetadata = model.MergeEditable(meta.EditableMetadata, side)
 
 	// The cover's content type is re-derived from its own bytes here,
 	// after every processor and the Sidecar overlay have had their say
@@ -123,26 +120,4 @@ func dispatchKeyOrFormat(key, format string) (Processor, string, error) {
 		return nil, "", err
 	}
 	return proc, strings.ToUpper(strings.TrimSpace(format)), nil
-}
-
-// layerSidecar overlays non-empty Sidecar fields onto metadata returned
-// by the embedded extractor. Ground-truth-derived fields (cover bytes,
-// duration, format) are never overwritten by Sidecar values.
-func layerSidecar(m Metadata, s sidecar.Sidecar) Metadata {
-	if s.Title != "" {
-		m.Title = s.Title
-	}
-	if s.Author != "" {
-		m.Author = s.Author
-	}
-	if s.Description != "" {
-		m.Description = s.Description
-	}
-	if s.Language != "" {
-		m.Language = s.Language
-	}
-	if s.ISBN != "" {
-		m.ISBN = s.ISBN
-	}
-	return m
 }

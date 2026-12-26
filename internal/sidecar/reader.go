@@ -49,6 +49,9 @@ func LegacyKeyFor(bookKey string) string {
 //  3. Legacy paired JSON sidecar (`<basename>.embookshelf.json`,
 //     pre-ADR-0003). Read-only fallback.
 //
+// The first two are found by folder, so this is for a file in a folder of
+// its own; ReadLoose is for one that is not.
+//
 // Each layer overlays the previous; the JSON sidecar wins on field
 // conflicts because it's the format embookshelf actively writes.
 // When both the new folder-root sidecar and the legacy paired sidecar
@@ -91,6 +94,14 @@ func Read(ctx context.Context, store storage.Storage, bookKey string) (Sidecar, 
 	}
 
 	return merged, nil
+}
+
+// ReadLoose is Read for a file that shares its folder with other books'
+// files, as the ones dropped straight into the BookDrop root do. Only the
+// paired sidecar names the file there: a folder-level one describes the
+// folder's one book, and in the root it was applied to every file.
+func ReadLoose(ctx context.Context, store storage.Storage, bookKey string) (Sidecar, error) {
+	return readAndParse(ctx, store, LegacyKeyFor(bookKey), parseJSONData)
 }
 
 // readAndParse fetches a single sidecar object and parses via fn.

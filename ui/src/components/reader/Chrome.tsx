@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 import { toast } from "sonner"
 
+import type { ReadingPhase } from "@/hooks/useReadingSession"
 import type { Locator } from "@/lib/locator"
 import { Icon } from "@/components/Icon"
 import { Button } from "@/components/ui/button"
@@ -53,6 +54,61 @@ export function ReaderContainer({
     >
       {children}
     </div>
+  )
+}
+
+/**
+ * The reading area's content, or the news that there is none.
+ *
+ * Every renderer can fail to open a book, and only the text shell used to
+ * say so; the others stayed on their loading line. The renderer goes when
+ * it has failed, so that line does not sit behind the alert.
+ *
+ * `opening` is for a renderer with no loading line of its own. The parent
+ * must be positioned, and its background is the one shown.
+ */
+export function OpenedBook({
+  phase,
+  opening,
+  children,
+}: {
+  phase: ReadingPhase
+  opening?: string
+  children: ReactNode
+}) {
+  const failed = phase === "failed"
+  const message = failed
+    ? "Couldn't open this book."
+    : phase === "opening"
+      ? opening
+      : undefined
+
+  return (
+    <>
+      {!failed && children}
+      {message && (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: "inherit",
+          }}
+        >
+          <span
+            className="t-small italic"
+            style={{
+              color: failed ? "var(--color-accent-ink)" : "var(--color-ink-3)",
+            }}
+            role={failed ? "alert" : "status"}
+          >
+            {message}
+          </span>
+        </div>
+      )}
+    </>
   )
 }
 
@@ -183,9 +239,9 @@ type BookmarkButtonProps = {
    * currency — a CFI, a page, a time — so the button takes the finished
    * locator rather than trying to derive one.
    *
-   * Null means the surface has no position yet. Only the text shell can
-   * be in that state: it is mounted before the reader reports its first
-   * progress event, and until then there is nothing to bookmark.
+   * Null means the surface has no position yet: a book opened for the
+   * first time whose renderer has not reported, so there is nothing to
+   * bookmark.
    */
   locator: Locator | null
   /** True while a bookmark write is in flight. */

@@ -8,6 +8,7 @@ import {
 } from "react"
 
 import { comicPageURL, fetchComicPageCount } from "@/api/books"
+import { pageProgress } from "@/lib/locator"
 
 export type ComicProgress = {
   percent: number // 0..1
@@ -81,7 +82,7 @@ export const ComicReader = forwardRef<ComicReaderHandle, Props>(
         onProgressRef.current?.({
           page: clamped,
           totalPages: total,
-          percent: total <= 1 ? 1 : clamped / (total - 1),
+          percent: pageProgress(clamped, total),
         })
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps -- emits progress for the latest page without re-subscribing every time the page moves
@@ -96,7 +97,7 @@ export const ComicReader = forwardRef<ComicReaderHandle, Props>(
       onProgressRef.current?.({
         page: clamped,
         totalPages: total,
-        percent: total <= 1 ? 1 : clamped / (total - 1),
+        percent: pageProgress(clamped, total),
       })
     }
 

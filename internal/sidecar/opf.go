@@ -56,6 +56,10 @@ func ParseOPF(data []byte) (Sidecar, error) {
 		Publisher:     strings.TrimSpace(pkg.Metadata.Publisher),
 		PublishedDate: strings.TrimSpace(pkg.Metadata.Date),
 	}
+	// Calibre writes this date for "unknown".
+	if strings.HasPrefix(s.PublishedDate, "0101-01-01") {
+		s.PublishedDate = ""
+	}
 	// Author = first creator with role="aut" or, failing that, the
 	// first creator entry.
 	for _, c := range pkg.Metadata.Creator {

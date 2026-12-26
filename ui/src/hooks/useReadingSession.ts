@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import type { Locator } from "@/lib/locator"
 import { updateProgress } from "@/api/books"
@@ -7,8 +7,22 @@ import { paths } from "@/lib/routes"
 import { useAppRouter } from "@/lib/navigation"
 
 /**
- * A reading position: how far through the book the user is (0-1) and the
- * token a reader resumes from.
+ * Whether the book opened. A failure to open is final: the renderer has
+ * nothing to show, and leaving is the only way on.
+ */
+export type ReadingPhase = "opening" | "open" | "failed"
+
+/**
+ * How far through the book the reader is (0-1), and where that is. `at`
+ * is null until there is a place to point at.
+ */
+export type ReadingPosition = {
+  progress: number
+  at: Locator | null
+}
+
+/**
+ * A position waiting to be written.
  *
  * Held encoded rather than as a Locator, because encoding is what the
  * write does and doing it once at report time keeps the held value the
@@ -19,9 +33,15 @@ type PendingPosition = {
   token: string
 }
 
-export type UseReadingPositionOptions = {
+export type UseReadingSessionOptions = {
   /** The book being read. Writes and the exit route both key off it. */
   bookId: string
+  /**
+   * Where the book was left. Required, because it is what the shell shows
+   * until the renderer knows better, and a shell that made up its own
+   * answer is how a half-read book came to open on an empty bar (#472).
+   */
+  saved: ReadingPosition
   /**
    * How long to hold a position before writing. Readers emit progress far
    * faster than it's worth writing: page turns land every few seconds,
@@ -57,15 +77,18 @@ export const CONTINUOUS_DEBOUNCE_MS = 5000
 const MAX_HOLD_MS = 20_000
 
 /**
- * useReadingPosition is where a book's reading position is written, and
- * the only place that decides when.
+ * useReadingSession is one sitting with a book: whether it opened, where
+ * the reader is, and when that is written.
  *
- * A shell reports where the reader is. It does not hold a timer, encode a
- * token, call the API, or watch for the session ending — those were the
- * contract this module used to *document* for its callers, and a
- * contract restated at four call sites is one the interface is not
- * carrying (#205). The four exit closures it replaces were identical,
- * three of them down to the comment.
+ * A shell passes on what its renderer says — `opened`, `fail`, `report` —
+ * and shows `phase` and `position`. It does not mirror either, hold a
+ * timer, encode a token, call the API, or watch for the session ending:
+ * those were the contract this module used to *document* for its callers,
+ * and a contract restated at four call sites is one the interface is not
+ * carrying (#205).
+ *
+ * The state lasts one mount: another book is another session, which the
+ * reader route's `key` sees to.
  *
  * Every way a session can end is handled here:
  *
@@ -76,11 +99,17 @@ const MAX_HOLD_MS = 20_000
  *   - **unmount** — the backstop, which fires mid-teardown and is why
  *     exit does not rely on it
  */
-export function useReadingPosition({
+export function useReadingSession({
   bookId,
+  saved,
   debounceMs = PAGE_DEBOUNCE_MS,
-}: UseReadingPositionOptions) {
+}: UseReadingSessionOptions) {
   const router = useAppRouter()
+
+  const [phase, setPhase] = useState<ReadingPhase>("opening")
+  const [position, setPosition] = useState(saved)
+  // The same position, for `report` to read without changing identity.
+  const positionRef = useRef(saved)
 
   const pendingRef = useRef<PendingPosition | null>(null)
   const timerRef = useRef<number | null>(null)
@@ -128,15 +157,37 @@ export function useReadingPosition({
     }
   }, [cancelCeiling, cancelTimer])
 
+  /** The renderer has the book and can show it. */
+  const opened = useCallback(() => setPhase("open"), [])
+
+  /**
+   * The renderer could not open the book. Only while opening: once it is
+   * open, a page image that fails to load is that page's problem and not
+   * a reason to take the book away.
+   */
+  const fail = useCallback(
+    () => setPhase((p) => (p === "opening" ? "failed" : p)),
+    []
+  )
+
   /**
    * Records where the reader is, replacing any position still waiting,
    * and restarts the window. Latest-wins: a reader that emits five
    * positions while the user flicks through pages should write the one
    * they stopped on.
+   *
+   * Null progress is a renderer that knows the place but not yet how far
+   * through it is; the last known progress stands, shown and written.
    */
   const report = useCallback(
-    (progress: number, at: Locator) => {
-      pendingRef.current = { progress, token: encodeLocator(at) }
+    (progress: number | null, at: Locator) => {
+      const next = { progress: progress ?? positionRef.current.progress, at }
+      positionRef.current = next
+      setPosition(next)
+      pendingRef.current = {
+        progress: next.progress,
+        token: encodeLocator(at),
+      }
 
       // Latest-wins, but not for longer than the ceiling. The debounce
       // restarts on every call; this one does not, which is what makes
@@ -196,5 +247,5 @@ export function useReadingPosition({
     }
   }, [cancelCeiling, cancelTimer])
 
-  return { report, settle, exit }
+  return { phase, position, opened, fail, report, settle, exit }
 }

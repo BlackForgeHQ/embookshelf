@@ -12,13 +12,6 @@ import (
 	"github.com/blackforge/embookshelf/internal/storage"
 )
 
-// FileLocations is the slice of the files repo relocate-by-hash needs:
-// find rows by content, and point one at a new location.
-type FileLocations interface {
-	GetByContentHash(ctx context.Context, hash []byte) ([]model.File, error)
-	UpdateLocation(ctx context.Context, fileID, newLocation string) error
-}
-
 // Relocated is the set of files rows a relocate pass pointed at a new
 // location, by row id.
 //
@@ -38,13 +31,16 @@ func (r Relocated) Has(fileID string) bool {
 
 // RelocateByHash is the external-rename safety net under ADR-0018: for
 // each walked entry the differ classified as New, hash the bytes and
-// look for an existing files row in the same library with that content.
-// A hit means the file was renamed outside the app — point the row at
-// the new location. A miss means nothing: no book is materialised, and
-// no bookdrop item is staged, because scan is never an ingest path.
+// look for the same content among the rows this scan found Missing. A
+// hit means the file was renamed outside the app, and the row moves to
+// the new location, taking the book's folder with it when the file is
+// the book's primary one (FileState.UpdateLocation). A miss means
+// nothing: no book is materialised and no bookdrop item is staged,
+// because scan is never an ingest path.
 //
-// CONTEXT.md has named this "scan.RelocateByHash (or inline equivalent
-// in task.LibraryScan)" since before it existed. It is the function now.
+// Only Missing rows are candidates. A row whose own file still walks has
+// not been renamed; the new entry is a copy of it, and following the
+// copy would move the book into whatever folder the copy is in.
 //
 // Locations must already be library-relative — what the row's location
 // column stores — and each entry's Key is what the backend is asked for
@@ -56,12 +52,18 @@ func (r Relocated) Has(fileID string) bool {
 func RelocateByHash(
 	ctx context.Context,
 	store storage.Storage,
-	files FileLocations,
-	libraryID string,
+	files FileState,
 	entries []WalkEntry,
+	missing []model.File,
 ) Relocated {
 	relocated := make(Relocated)
-	if store == nil || files == nil {
+	byHash := make(map[string][]model.File, len(missing))
+	for _, f := range missing {
+		if len(f.ContentHash) > 0 {
+			byHash[string(f.ContentHash)] = append(byHash[string(f.ContentHash)], f)
+		}
+	}
+	if store == nil || len(byHash) == 0 {
 		return relocated
 	}
 	for _, w := range entries {
@@ -73,25 +75,23 @@ func RelocateByHash(
 			slog.Warn("relocate by hash: hash new entry", "loc", w.Location, "err", err)
 			continue
 		}
-		matches, err := files.GetByContentHash(ctx, hash)
-		if err != nil {
-			slog.Warn("relocate by hash: lookup by hash", "loc", w.Location, "err", err)
+		matches := byHash[string(hash)]
+		if len(matches) == 0 {
 			continue
 		}
-		for _, m := range matches {
-			// Same content in another library is another library's book,
-			// not this one moving.
-			if m.LibraryID != libraryID {
-				continue
-			}
-			if err := files.UpdateLocation(ctx, m.ID, w.Location); err != nil {
-				slog.Warn("relocate by hash: update location",
-					"id", m.ID, "loc", w.Location, "err", err)
-				break
-			}
-			relocated[m.ID] = struct{}{}
-			break
+		f := matches[0]
+		if err := files.UpdateLocation(ctx, f.ID, w.Location); err != nil {
+			slog.Warn("relocate by hash: update location",
+				"id", f.ID, "loc", w.Location, "err", err)
+			continue
 		}
+		// One row per file: two books holding the same bytes, both moved,
+		// must not end up on the same entry.
+		byHash[string(hash)] = matches[1:]
+		relocated[f.ID] = struct{}{}
+		// An earlier scan may have flagged it, and the purge sweeper
+		// deletes a flagged row whether or not its file is back.
+		clearMissing(ctx, files, f)
 	}
 	return relocated
 }

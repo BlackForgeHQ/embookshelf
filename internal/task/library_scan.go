@@ -56,7 +56,7 @@ func LibraryScan(ctx context.Context, args jobs.LibraryScanArgs, deps LibrarySca
 		return nil
 	}
 
-	// The drift policy itself is scan.Reconcile's, over the five-method
+	// The drift policy itself is scan.Reconcile's, over the four-method
 	// view of the files table it needs. It snapshots the table, calls the
 	// walk below, diffs, and acts; what comes back is counts, because by
 	// then it has acted.

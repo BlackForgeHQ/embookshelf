@@ -109,6 +109,22 @@ func TestParseOPF_MultipleCreators_NoRoleUsesFirst(t *testing.T) {
 	}
 }
 
+// Calibre writes year 101 for "no date". Taken at its word it would put a
+// book published in 101 AD at the top of every sort by year.
+func TestParseOPF_CalibreUndefinedDate(t *testing.T) {
+	s, err := ParseOPF([]byte(`<package xmlns="http://www.idpf.org/2007/opf">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Book</dc:title><dc:date>0101-01-01T00:00:00+00:00</dc:date>
+  </metadata>
+</package>`))
+	if err != nil {
+		t.Fatalf("ParseOPF: %v", err)
+	}
+	if s.PublishedDate != "" {
+		t.Errorf("PublishedDate = %q, want empty", s.PublishedDate)
+	}
+}
+
 func TestParseOPF_ISBNSchemeCasing(t *testing.T) {
 	tests := []struct {
 		scheme string

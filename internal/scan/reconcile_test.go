@@ -47,16 +47,6 @@ func (f *fakeFileState) ListByLibrary(_ context.Context, libraryID string) ([]mo
 	return out, nil
 }
 
-func (f *fakeFileState) GetByContentHash(_ context.Context, hash []byte) ([]model.File, error) {
-	var out []model.File
-	for _, r := range f.rows {
-		if len(r.ContentHash) > 0 && string(r.ContentHash) == string(hash) {
-			out = append(out, r)
-		}
-	}
-	return out, nil
-}
-
 func (f *fakeFileState) UpdateLocation(_ context.Context, fileID, newLocation string) error {
 	f.moved[fileID] = newLocation
 	for i := range f.rows {
@@ -242,6 +232,40 @@ func TestReconcileDriftRules(t *testing.T) {
 			},
 		},
 		{
+			// A row an earlier scan flagged, whose file turns up somewhere
+			// else. Moving the row is not enough: the purge sweeper deletes
+			// whatever is still flagged a day later.
+			name:  "relocating a flagged row clears its flag",
+			files: map[string]string{renamed: "the same bytes"},
+			rows: []model.File{{
+				ID: "f1", LibraryID: testLibrary, Location: present,
+				Size: 14, Mtime: baseMtime, ContentHash: sum("the same bytes"),
+				MissingSince: flaggedAt(stale),
+			}},
+			walked: []scan.WalkEntry{entry(renamed, 14, baseMtime)},
+			check: func(t *testing.T, f *fakeFileState, rep scan.ReconcileReport) {
+				if got := f.row(t, "f1"); got.Location != renamed || got.MissingSince != nil {
+					t.Errorf("row = %q flagged %v, want %q unflagged", got.Location, got.MissingSince, renamed)
+				}
+			},
+		},
+		{
+			// The new entry is a copy: the row's own file still walks, so
+			// nothing was renamed and the book stays in its folder.
+			name:  "a copy of a present file moves nothing",
+			files: map[string]string{renamed: "the same bytes", present: "the same bytes"},
+			rows: []model.File{{
+				ID: "f1", LibraryID: testLibrary, Location: present,
+				Size: 14, Mtime: baseMtime, ContentHash: sum("the same bytes"),
+			}},
+			walked: []scan.WalkEntry{entry(present, 14, baseMtime), entry(renamed, 14, baseMtime)},
+			check: func(t *testing.T, f *fakeFileState, rep scan.ReconcileReport) {
+				if got := f.row(t, "f1").Location; got != present {
+					t.Errorf("the row followed a copy to %q", got)
+				}
+			},
+		},
+		{
 			// Rule 4. An already-flagged row keeps the timestamp it was
 			// first flagged with: re-stamping it would push the 24h purge
 			// deadline out on every scan, so a file that really is gone
@@ -342,8 +366,7 @@ func TestReconcileCreatesNothing(t *testing.T) {
 }
 
 // A same-content hit in another library is another library's book, not
-// this one moving. Pinned here because the reconcile is the thing that
-// now owns the library scoping the worker used to pass in.
+// this one moving.
 func TestReconcileDoesNotRelocateAcrossLibraries(t *testing.T) {
 	const renamed = "Kobo Abe/Woman in the Dunes/renamed.epub"
 	files := newFakeFileState(model.File{

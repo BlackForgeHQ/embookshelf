@@ -58,6 +58,15 @@ var allowedDivergence = map[string]bool{
 	// column-level entry rather than a table-level one. A second resume
 	// position, for the narration Rendition (#200).
 	"user_book_progress.resume_audio": true,
+
+	// PG-only, post-freeze: the editable fields a staged item used to drop.
+	"bookdrop_items.subtitle":       true,
+	"bookdrop_items.publisher":      true,
+	"bookdrop_items.published_date": true,
+	"bookdrop_items.series":         true,
+	"bookdrop_items.series_index":   true,
+	"bookdrop_items.tags":           true,
+	"bookdrop_items.genres":         true,
 }
 
 // TestSchemaEquivalence migrates both trees end-to-end against

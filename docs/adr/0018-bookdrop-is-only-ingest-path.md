@@ -30,6 +30,7 @@ A pre-populated library directory or S3 prefix is **not visible** to the app unt
 `task.LibraryScan` keeps Walk + Diff and acts on two of the four diff buckets:
 
 - **New** — for each previously-unseen entry, hash bytes and look up `Files.GetByContentHash` in the same library. A match means the file was renamed externally; update the existing row's `location`. No match means an externally-placed file appeared; **ignore** (no `books` row, no `bookdrop_items` row, no log line at warn).
+  *Amended (2026-12-26).* Two corrections. The book moves with the row: `books.path` and `books.folder_path` follow the primary file, as ADR-0003 §10 already said they should. Updating `files.location` alone left the book pointing at the old folder, and the next edit wrote there. And the lookup is over the rows this same scan found Missing, not the whole library, because an entry whose bytes also sit at a known location is a copy and not a rename. `Files.GetByContentHash` is gone.
 - **Missing** — soft-flag with `MarkMissing(now)`. The existing 24h `task.LoopMissingPurge` sweeper deletes `files` rows whose `missing_since` is older than 24h. This is the canary for "the bytes are really gone" — failed disk, accidental `rm`, S3 lifecycle expiration.
 - **Changed** — no-op (logged at debug). Re-extract + lock-merge is removed. The hash-stamp guard against `MetadataWriter` writes goes away with it. External edits drift silently; bookdrop / the app's edit pipeline are the supported edit paths.
 - **Unchanged** — clear `missing_since` if the file reappeared. Same as today.

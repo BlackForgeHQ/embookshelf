@@ -13,13 +13,6 @@ import (
 // projections. These assertions are what makes "declared once" true
 // rather than aspirational.
 
-// editableWithoutBookProjection names the fields Book stores in a
-// different shape, so the round-trip below knows not to expect them
-// back. Exactly one today.
-var editableWithoutBookProjection = map[string]string{
-	"published_date": "Book.PublishDate is *time.Time; the layout conversion lives at the boundary",
-}
-
 // TestEditableFieldsCoverStruct ties the declaration to the struct: one
 // entry per EditableMetadata field, in order, named by its JSON tag.
 func TestEditableFieldsCoverStruct(t *testing.T) {
@@ -33,25 +26,6 @@ func TestEditableFieldsCoverStruct(t *testing.T) {
 		if got := editableFields[i].Name; got != tag {
 			t.Errorf("editableFields[%d].Name = %q, want %q (EditableMetadata.%s json tag)",
 				i, got, tag, typ.Field(i).Name)
-		}
-	}
-}
-
-// TestEditableFieldsProjectionsPaired asserts FromBook and ToBook are nil
-// together — a field that can be read off a Book must be writable back,
-// or Editable/ApplyEditable stop being inverses.
-func TestEditableFieldsProjectionsPaired(t *testing.T) {
-	for _, f := range editableFields {
-		if (f.FromBook == nil) != (f.ToBook == nil) {
-			t.Errorf("editable field %q has FromBook=%v ToBook=%v; both or neither",
-				f.Name, f.FromBook != nil, f.ToBook != nil)
-		}
-		_, declared := editableWithoutBookProjection[f.Name]
-		if f.FromBook == nil && !declared {
-			t.Errorf("editable field %q has no Book projection but is not declared in editableWithoutBookProjection with a reason", f.Name)
-		}
-		if f.FromBook != nil && declared {
-			t.Errorf("editable field %q has a Book projection but is declared as lacking one", f.Name)
 		}
 	}
 }
@@ -92,36 +66,55 @@ func TestEditableMergeSeesEveryField(t *testing.T) {
 }
 
 // TestEditableRoundTripsThroughBook is the apply projection: every field
-// with a Book projection must survive Book -> Editable -> Book.
+// must come back from Book -> Editable as it went in, so a field that
+// cannot be written, or cannot be read back, fails here by name.
 func TestEditableRoundTripsThroughBook(t *testing.T) {
 	for _, f := range editableFields {
-		if f.FromBook == nil {
-			continue
-		}
 		em := nonZeroEditable(t, f.Name)
 
 		var b Book
 		b.ApplyEditable(em)
-		back := b.Editable()
-
-		if f.Empty(back) {
-			t.Errorf("field %q did not survive ApplyEditable -> Editable: ToBook and FromBook disagree", f.Name)
+		if back := b.Editable(); !reflect.DeepEqual(back, em) {
+			t.Errorf("field %q: Editable() = %+v after ApplyEditable(%+v)", f.Name, back, em)
 		}
 	}
 }
 
-// TestEditableApplyIgnoresUnprojected pins the surprising rule: a
-// published date on the payload must NOT reach Book, because Book stores
-// it as a parsed *time.Time. This was previously implied by the field's
-// absence from two hand-written walkers.
-func TestEditableApplyIgnoresUnprojected(t *testing.T) {
+// TestEditableRoundTripsAnISBN10 — Book has two ISBN columns and the
+// editable set has one value, so a book that only has the short form must
+// still carry it out to the sidecar.
+func TestEditableRoundTripsAnISBN10(t *testing.T) {
 	var b Book
-	b.ApplyEditable(EditableMetadata{PublishedDate: "2001-02-03"})
-	if b.PublishDate != nil {
-		t.Errorf("ApplyEditable set Book.PublishDate = %v, want nil (conversion belongs at the boundary)", b.PublishDate)
+	b.ApplyEditable(EditableMetadata{ISBN: "044117271X"})
+	if b.ISBN != "" || b.ISBN10 != "044117271X" {
+		t.Fatalf("ISBN, ISBN10 = %q, %q, want the value in ISBN10 alone", b.ISBN, b.ISBN10)
 	}
-	if got := (Book{}).Editable().PublishedDate; got != "" {
-		t.Errorf("Editable().PublishedDate = %q, want empty", got)
+	if got := b.Editable().ISBN; got != "044117271X" {
+		t.Errorf("Editable().ISBN = %q, want 044117271X", got)
+	}
+}
+
+func TestApplyEditablePublishedDate(t *testing.T) {
+	cases := []struct {
+		raw, wantDate string
+		wantYear      int
+	}{
+		{"1965-08-01", "1965-08-01", 1965},
+		{"1965-08-01T00:00:00+00:00", "1965-08-01", 1965}, // Calibre's OPF
+		{"1965-08", "", 1965},
+		{"1925", "", 1925},
+		{"August 1965", "", 0},
+		{"", "", 0},
+	}
+	for _, tc := range cases {
+		var b Book
+		b.ApplyEditable(EditableMetadata{PublishedDate: tc.raw})
+		if got := b.Editable().PublishedDate; got != tc.wantDate {
+			t.Errorf("published_date %q: date = %q, want %q", tc.raw, got, tc.wantDate)
+		}
+		if b.Year != tc.wantYear {
+			t.Errorf("published_date %q: year = %d, want %d", tc.raw, b.Year, tc.wantYear)
+		}
 	}
 }
 
@@ -138,11 +131,14 @@ func nonZeroEditable(t *testing.T, name string) EditableMetadata {
 		}
 		switch fv := v.Field(i); fv.Kind() {
 		case reflect.String:
-			fv.SetString("x-" + name)
+			fv.SetString("v-" + name)
+			if name == "published_date" {
+				fv.SetString("2001-02-03") // Book holds a real date
+			}
 		case reflect.Int:
 			fv.SetInt(7)
 		case reflect.Slice:
-			fv.Set(reflect.ValueOf([]string{"x-" + name}))
+			fv.Set(reflect.ValueOf([]string{"v-" + name}))
 		default:
 			t.Fatalf("nonZeroEditable: unhandled kind %s for %q", fv.Kind(), name)
 		}

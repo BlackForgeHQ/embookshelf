@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	"github.com/blackforge/embookshelf/internal/db"
 	"github.com/blackforge/embookshelf/internal/db/dberr"
@@ -39,9 +38,9 @@ func NewBookDropRepo(d *db.DB) *BookDropRepo {
 // projection reads it with. A post-scan fixup is a second positional
 // list by another name.
 //
-// No entry carries an `arg`: every write here patches a named subset
-// (state+progress+error_msg, the metadata block, the audio block) rather
-// than the whole row, so each names its columns inline.
+// The entries with an `arg` are the ones extraction writes, in one
+// statement (MarkReady). Every other write patches a few columns and names
+// them inline.
 var bookDropProjection = projection[model.BookDropItem]{
 	{name: "id", dest: func(i *model.BookDropItem) any { return &i.ID }},
 	{name: "path", dest: func(i *model.BookDropItem) any { return &i.Path }},
@@ -50,21 +49,50 @@ var bookDropProjection = projection[model.BookDropItem]{
 	{name: "state", dest: func(i *model.BookDropItem) any { return &i.State }},
 	{name: "progress", dest: func(i *model.BookDropItem) any { return &i.Progress }},
 	{name: "error_msg", dest: func(i *model.BookDropItem) any { return &i.ErrorMsg }},
-	{name: "title", dest: func(i *model.BookDropItem) any { return &i.Title }},
-	{name: "author", dest: func(i *model.BookDropItem) any { return &i.Author }},
-	{name: "description", dest: func(i *model.BookDropItem) any { return &i.Description }},
-	{name: "language", dest: func(i *model.BookDropItem) any { return &i.Language }},
-	{name: "isbn", dest: func(i *model.BookDropItem) any { return &i.ISBN }},
-	{name: "has_cover", dest: func(i *model.BookDropItem) any { return &i.HasCover }},
-	{name: "cover_mime", dest: func(i *model.BookDropItem) any { return &i.CoverMime }},
+	{name: "title", dest: func(i *model.BookDropItem) any { return &i.Title }, arg: func(i *model.BookDropItem) any { return i.Title }},
+	{name: "subtitle", dest: func(i *model.BookDropItem) any { return &i.Subtitle }, arg: func(i *model.BookDropItem) any { return i.Subtitle }},
+	{name: "author", dest: func(i *model.BookDropItem) any { return &i.Author }, arg: func(i *model.BookDropItem) any { return i.Author }},
+	{name: "description", dest: func(i *model.BookDropItem) any { return &i.Description }, arg: func(i *model.BookDropItem) any { return i.Description }},
+	{name: "language", dest: func(i *model.BookDropItem) any { return &i.Language }, arg: func(i *model.BookDropItem) any { return i.Language }},
+	{name: "publisher", dest: func(i *model.BookDropItem) any { return &i.Publisher }, arg: func(i *model.BookDropItem) any { return i.Publisher }},
+	{name: "published_date", dest: func(i *model.BookDropItem) any { return &i.PublishedDate }, arg: func(i *model.BookDropItem) any { return i.PublishedDate }},
+	{name: "isbn", dest: func(i *model.BookDropItem) any { return &i.ISBN }, arg: func(i *model.BookDropItem) any { return i.ISBN }},
+	{name: "series", dest: func(i *model.BookDropItem) any { return &i.Series }, arg: func(i *model.BookDropItem) any { return i.Series }},
+	{name: "series_index", dest: func(i *model.BookDropItem) any { return &i.SeriesIndex }, arg: func(i *model.BookDropItem) any { return i.SeriesIndex }},
+	{name: "tags", dest: func(i *model.BookDropItem) any { return db.TextArray{Dst: &i.Tags} }, arg: func(i *model.BookDropItem) any { return textArg(i.Tags) }},
+	{name: "genres", dest: func(i *model.BookDropItem) any { return db.TextArray{Dst: &i.Genres} }, arg: func(i *model.BookDropItem) any { return textArg(i.Genres) }},
+	{name: "has_cover", dest: func(i *model.BookDropItem) any { return &i.HasCover }, arg: func(i *model.BookDropItem) any { return i.HasCover }},
+	{name: "cover_mime", dest: func(i *model.BookDropItem) any { return &i.CoverMime }, arg: func(i *model.BookDropItem) any { return i.CoverMime }},
 	{name: "book_id", dest: func(i *model.BookDropItem) any { return &i.BookID }},
 	{name: "discovered_at", dest: func(i *model.BookDropItem) any { return &i.DiscoveredAt }},
 	{name: "updated_at", dest: func(i *model.BookDropItem) any { return &i.UpdatedAt }},
 	{name: "content_hash", dest: func(i *model.BookDropItem) any { return &i.ContentHash }},
-	{name: "duration_seconds", dest: func(i *model.BookDropItem) any { return &i.DurationSeconds }},
-	{name: "narrator", dest: func(i *model.BookDropItem) any { return &i.Narrator }},
-	{name: "chapters", dest: func(i *model.BookDropItem) any { return chaptersJSON{Dst: &i.Chapters} }},
+	{name: "duration_seconds", dest: func(i *model.BookDropItem) any { return &i.DurationSeconds }, arg: func(i *model.BookDropItem) any { return i.DurationSeconds }},
+	{name: "narrator", dest: func(i *model.BookDropItem) any { return &i.Narrator }, arg: func(i *model.BookDropItem) any { return i.Narrator }},
+	{name: "chapters", dest: func(i *model.BookDropItem) any { return chaptersJSON{Dst: &i.Chapters} }, arg: func(i *model.BookDropItem) any { return chaptersArg(i.Chapters) }},
 }
+
+// textArg is a TEXT[] argument for a NOT NULL column, where a nil slice
+// would bind as NULL.
+func textArg(v []string) any {
+	if v == nil {
+		return []string{}
+	}
+	return v
+}
+
+// chaptersArg writes SQL NULL for nil so the UI can distinguish "no
+// chapter metadata" from "empty chapter list".
+func chaptersArg(chapters []model.Chapter) any {
+	if chapters == nil {
+		return nil
+	}
+	b, _ := json.Marshal(chapters) // a NaN offset leaves "", which the JSONB column refuses
+	return string(b)
+}
+
+// bookDropExtracted is MarkReady's SET list, after write's own three.
+var bookDropExtracted, bookDropExtractedArgs = bookDropProjection.updateSet(4)
 
 // bdCols is the projection rendered bare. Every bookdrop query either
 // selects without aliasing the table or returns from an INSERT, and
@@ -123,34 +151,56 @@ func (r *BookDropRepo) List(ctx context.Context) ([]model.BookDropItem, error) {
 	return collect(rows, nil, r.scanBookDrop)
 }
 
-func (r *BookDropRepo) SetState(ctx context.Context, id string, state model.BookDropState, progress int, errorMsg string) error {
-	const q = `
-		UPDATE bookdrop_items
-		SET state = $2, progress = $3, error_msg = $4, updated_at = now()
-		WHERE id = $1
-	`
-	_, err := r.db.SQL.ExecContext(ctx, q, id, string(state), progress, errorMsg)
-	return err
+// Transition moves an item along t if it is still in one of the states t
+// leaves from, and reports whether it moved. An id with no row is
+// ErrNotFound.
+func (r *BookDropRepo) Transition(ctx context.Context, id string, t model.BookDropTransition, progress int, errorMsg string) (bool, error) {
+	return r.write(ctx, id, t, `progress = $4, error_msg = $5`, progress, errorMsg)
 }
 
-// SetMetadata records metadata extracted by the fileproc worker and flips the
-// item into 'ready' state. cover_mime is empty when no cover was extracted.
-func (r *BookDropRepo) SetMetadata(ctx context.Context, id, title, author, description, language, isbn string, hasCover bool, coverMime string) error {
-	const q = `
+// MarkReady records everything ingest learned about item's file and hands
+// it over for review, in one write: a reader that sees 'ready' sees the
+// audio fields too. It reports whether the item moved, as Transition does,
+// and writes nothing when it did not.
+func (r *BookDropRepo) MarkReady(ctx context.Context, item model.BookDropItem) (bool, error) {
+	return r.write(ctx, item.ID, model.BookDropExtracted,
+		bookDropExtracted+`, progress = 100, error_msg = ''`, bind(bookDropExtractedArgs, &item)...)
+}
+
+// MarkImported links the item to the book it became, and reports whether
+// the item moved.
+func (r *BookDropRepo) MarkImported(ctx context.Context, id, bookID string) (bool, error) {
+	return r.write(ctx, id, model.BookDropImport, `progress = 100, book_id = $4`, bookID)
+}
+
+// write is the only statement that sets the state column after Insert:
+// $1 the item, $2 the destination, $3 the states t may leave from, and
+// set's own placeholders from $4.
+func (r *BookDropRepo) write(ctx context.Context, id string, t model.BookDropTransition, set string, args ...any) (bool, error) {
+	from := make([]string, len(t.From))
+	for i, s := range t.From {
+		from[i] = string(s)
+	}
+	res, err := r.db.SQL.ExecContext(ctx, `
 		UPDATE bookdrop_items
-		SET title = $2, author = $3, description = $4, language = $5,
-		    isbn = $6, has_cover = $7, cover_mime = $8,
-		    state = 'ready', progress = 100, error_msg = '',
-		    updated_at = now()
-		WHERE id = $1
-	`
-	_, err := r.db.SQL.ExecContext(ctx, q, id, title, author, description, language, isbn, hasCover, coverMime)
-	return err
+		SET state = $2, updated_at = now(), `+set+`
+		WHERE id = $1 AND state = ANY($3::text[])
+	`, append([]any{id, string(t.To), from}, args...)...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n > 0 {
+		return n > 0, err
+	}
+	// Refused, or never there: only the second is an error.
+	_, err = r.GetByID(ctx, id)
+	return false, err
 }
 
 // SetCoverPresence flips has_cover + cover_mime for a row without
 // otherwise touching state/progress. Used by the user-driven cover
-// upload path (BookDropPutCover); ingest's SetMetadata already covers
+// upload path (BookDropPutCover); ingest's MarkReady already covers
 // the worker-side path.
 func (r *BookDropRepo) SetCoverPresence(ctx context.Context, id string, hasCover bool, coverMime string) error {
 	const q = `
@@ -160,6 +210,25 @@ func (r *BookDropRepo) SetCoverPresence(ctx context.Context, id string, hasCover
 	`
 	_, err := r.db.SQL.ExecContext(ctx, q, id, hasCover, coverMime)
 	return err
+}
+
+// ListStranded returns the ids of items a worker still owes a conclusion:
+// queued or mid-read. All of them, unlike List, whose cap could push old
+// ones out of a boot's reach.
+func (r *BookDropRepo) ListStranded(ctx context.Context) ([]string, error) {
+	rows, err := r.db.SQL.QueryContext(ctx, `
+		SELECT id FROM bookdrop_items
+		WHERE state IN ('discovered','processing')
+		ORDER BY discovered_at
+	`)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, nil, func(s scanner) (string, error) {
+		var id string
+		err := s.Scan(&id)
+		return id, err
+	})
 }
 
 // DeleteProcessed removes every bookdrop row in a terminal state
@@ -235,17 +304,6 @@ func (r *BookDropRepo) DeleteByID(ctx context.Context, id string) error {
 	return err
 }
 
-// MarkImported links the bookdrop item to the newly-created book row.
-func (r *BookDropRepo) MarkImported(ctx context.Context, id, bookID string) error {
-	const q = `
-		UPDATE bookdrop_items
-		SET state = 'imported', progress = 100, book_id = $2, updated_at = now()
-		WHERE id = $1
-	`
-	_, err := r.db.SQL.ExecContext(ctx, q, id, bookID)
-	return err
-}
-
 // scanBookDrop hydrates a sql row into the model shape. The
 // destinations come from the projection, in the order it declares, and
 // nothing happens after the Scan.
@@ -258,34 +316,6 @@ func (r *BookDropRepo) scanBookDrop(s scanner) (model.BookDropItem, error) {
 		return item, err
 	}
 	return item, nil
-}
-
-// SetAudio writes the audiobook fields extracted at ingest. nil
-// chapters writes SQL NULL so the UI can distinguish "no chapter
-// metadata" from "empty chapter list". Approve carries these straight
-// to the books row, removing the need for a re-extract pass post-Place.
-func (r *BookDropRepo) SetAudio(
-	ctx context.Context,
-	itemID string,
-	durationSeconds *int,
-	narrator string,
-	chapters []model.Chapter,
-) error {
-	var chaptersVal any
-	if chapters != nil {
-		b, err := json.Marshal(chapters)
-		if err != nil {
-			return fmt.Errorf("encode chapters: %w", err)
-		}
-		chaptersVal = string(b)
-	}
-	const q = `
-		UPDATE bookdrop_items
-		SET duration_seconds = $2, narrator = $3, chapters = $4,
-		    updated_at = now()
-		WHERE id = $1
-	`
-	return execOne(ctx, r.db.SQL, q, itemID, durationSeconds, narrator, chaptersVal)
 }
 
 // SetContentHash records the sha256 computed during ingest.

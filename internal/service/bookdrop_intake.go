@@ -117,18 +117,26 @@ func (s *BookDropService) register(ctx context.Context, path string, size int64)
 	item, err := s.inserter().Insert(ctx, path, format, size)
 	if err != nil {
 		if errors.Is(err, repo.ErrAlreadyExists) {
+			if _, owed := s.undispatched.LoadAndDelete(item.ID); owed {
+				s.dispatch(ctx, item.ID)
+			}
 			return item, false, nil
 		}
 		return item, false, err
 	}
 	s.broadcast(item.ID)
-	// The row is committed. Losing the job only delays processing; the
-	// watcher re-dispatches on its next tick, and DiscoverOnStartup
-	// catches anything still stranded at boot.
-	if err := s.enq.Enqueue(ctx, jobs.BookDropIngestArgs{ItemID: item.ID}); err != nil {
-		slog.Error("dispatch bookdrop ingest", "item_id", item.ID, "err", err)
-	}
+	s.dispatch(ctx, item.ID)
 	return item, true, nil
+}
+
+// dispatch hands an item to the worker pool. The row is committed by now,
+// so a queue that refuses only delays the reading: the item is noted and
+// the watcher's next tick over its file tries again.
+func (s *BookDropService) dispatch(ctx context.Context, id string) {
+	if err := s.enq.Enqueue(ctx, jobs.BookDropIngestArgs{ItemID: id}); err != nil {
+		slog.Error("dispatch bookdrop ingest", "item_id", id, "err", err)
+		s.undispatched.Store(id, struct{}{})
+	}
 }
 
 // inserter returns the narrow insert seam, defaulting to the real repo.
@@ -161,6 +169,14 @@ var uploadStamp = regexp.MustCompile(`-\d{19}$`)
 func StagedTitle(path string) string {
 	base := filepath.Base(path)
 	return uploadStamp.ReplaceAllString(strings.TrimSuffix(base, filepath.Ext(base)), "")
+}
+
+// IsLoose reports whether a staged file sits directly in the drop root
+// rather than in a folder of its own. Everything dropped without a folder
+// lands there, uploads included, so a folder-level sidecar in the root
+// says nothing about any one of them.
+func (s *BookDropService) IsLoose(path string) bool {
+	return s.bookdropPath != "" && filepath.Dir(path) == filepath.Clean(s.bookdropPath)
 }
 
 // writeStaged writes src to a fresh file in dir and reports the path and the

@@ -3,6 +3,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -54,6 +55,12 @@ type BookDropService struct {
 	// means "use bdrop"; tests set it to a fake so the intake sequence
 	// runs against a temp dir with no database.
 	intake bookdropInserter
+
+	// undispatched holds the ids of items whose ingest job could not be
+	// queued. The watcher finds their files again on its next tick, and
+	// Intake uses this to tell an item that is owed a job from one that is
+	// waiting for its turn. Redispatch covers a restart in between.
+	undispatched sync.Map
 
 	// enrichPolicy answers "is Auto-enrich enabled on this instance?" for
 	// Approve. nil means no policy source, which reads as off.
@@ -117,39 +124,59 @@ func (s *BookDropService) Get(ctx context.Context, id string) (model.BookDropIte
 	return s.bdrop.GetByID(ctx, id)
 }
 
-func (s *BookDropService) BeginProcessing(ctx context.Context, id string) error {
-	if err := s.bdrop.SetState(ctx, id, model.BookDropProcessing, 10, ""); err != nil {
-		return err
-	}
-	s.broadcast(id)
-	return nil
+// BeginProcessing marks the item as being read and reports whether it is
+// this worker's to read. false means somebody already concluded it, and
+// the job has nothing left to do.
+func (s *BookDropService) BeginProcessing(ctx context.Context, id string) (bool, error) {
+	return s.move(ctx, id, model.BookDropBegin, 10, "")
 }
 
-// RecordMetadata applies the worker's extracted metadata + cover bytes, then
-// transitions to 'ready'. Cover write failures are logged but non-fatal — we
-// still record the metadata and let the queue UI fall back to no-thumbnail.
-func (s *BookDropService) RecordMetadata(
-	ctx context.Context,
-	id string,
-	title, author, description, language, isbn string,
-	coverBytes []byte,
-	coverMime string,
-) error {
-	hasCover := len(coverBytes) > 0
-	if hasCover && s.covers != nil {
-		if err := s.covers.SaveBookDrop(id, coverBytes); err != nil {
+// move makes one transition and broadcasts it if the item moved.
+func (s *BookDropService) move(ctx context.Context, id string, t model.BookDropTransition, progress int, errorMsg string) (bool, error) {
+	moved, err := s.bdrop.Transition(ctx, id, t, progress, errorMsg)
+	if moved {
+		s.broadcast(id)
+	}
+	return moved, err
+}
+
+// RecordExtraction stores what the worker read from the file and hands
+// the item over for review. Cover write failures are logged but non-fatal
+// — we still record the metadata and let the queue UI fall back to
+// no-thumbnail.
+//
+// An item somebody concluded while it was being read stays as they left
+// it, and the cover saved for it a moment ago goes again.
+func (s *BookDropService) RecordExtraction(ctx context.Context, id string, meta fileproc.Metadata) error {
+	item := model.BookDropItem{
+		ID:               id,
+		EditableMetadata: meta.EditableMetadata,
+		HasCover:         len(meta.CoverBytes) > 0,
+		CoverMime:        meta.CoverMime,
+		DurationSeconds:  meta.DurationSeconds,
+		Narrator:         meta.Narrator,
+	}
+	if item.HasCover && s.covers != nil {
+		if err := s.covers.SaveBookDrop(id, meta.CoverBytes); err != nil {
 			slog.Warn("save bookdrop cover", "id", id, "err", err)
-			hasCover = false
-			coverMime = ""
+			item.HasCover = false
 		}
-	} else if !hasCover {
-		coverMime = ""
+	}
+	if !item.HasCover {
+		item.CoverMime = ""
 	}
 
-	if err := s.bdrop.SetMetadata(ctx, id, title, author, description, language, isbn, hasCover, coverMime); err != nil {
+	moved, err := s.bdrop.MarkReady(ctx, item)
+	if err != nil {
 		return err
 	}
-	s.broadcast(id)
+	if moved {
+		s.broadcast(id)
+		return nil
+	}
+	if now, err := s.bdrop.GetByID(ctx, id); err == nil && now.State.IsTerminal() {
+		s.deleteStagedCover(id)
+	}
 	return nil
 }
 
@@ -171,47 +198,44 @@ func (s *BookDropService) PutPreapprovalCover(ctx context.Context, id string, ra
 	return nil
 }
 
-// SetAudio persists the audiobook fields extracted by the ingest worker.
-// Used after RecordMetadata for MP3/M4B; non-audio formats skip this call.
-// Failures bubble up to the worker which retries the whole job.
-func (s *BookDropService) SetAudio(
-	ctx context.Context,
-	id string,
-	durationSeconds *int,
-	narrator string,
-	chapters []model.Chapter,
-) error {
-	return s.bdrop.SetAudio(ctx, id, durationSeconds, narrator, chapters)
-}
-
 // SetContentHash persists the sha256 computed by the ingest worker.
 // Plan B Task 9 / 11.
 func (s *BookDropService) SetContentHash(ctx context.Context, id string, hash []byte) error {
 	return s.bdrop.SetContentHash(ctx, id, hash)
 }
 
+// Fail records why the file could not be read. An item somebody concluded
+// in the meantime keeps their conclusion.
 func (s *BookDropService) Fail(ctx context.Context, id string, err error) error {
 	msg := err.Error()
 	if len(msg) > 500 {
 		msg = msg[:500]
 	}
-	if e := s.bdrop.SetState(ctx, id, model.BookDropFailed, 0, msg); e != nil {
-		return e
-	}
-	s.broadcast(id)
-	return nil
+	_, e := s.move(ctx, id, model.BookDropFail, 0, msg)
+	return e
 }
+
+// ErrBookDropNotReviewable is returned when an item is no longer in a state
+// the request can act on: already imported or rejected, still being read,
+// or being approved by somebody else.
+var ErrBookDropNotReviewable = errors.New("bookdrop item is not up for review")
 
 // Approve creates a books row from the extracted metadata and flips the item
 // into 'imported'. If the bookdrop item has a cover on disk, promote it into
 // the book namespace before returning.
+//
+// The item is claimed before its file is touched, so of two approvals one
+// imports and the other gets ErrBookDropNotReviewable. If the import fails the
+// item goes back to how it was found, for another try.
 func (s *BookDropService) Approve(ctx context.Context, id, libraryID string) (model.Book, error) {
 	item, err := s.bdrop.GetByID(ctx, id)
 	if err != nil {
 		return model.Book{}, err
 	}
-	if item.State != model.BookDropReady && item.State != model.BookDropFailed {
-		return model.Book{}, fmt.Errorf("cannot approve item in state %q", item.State)
+	// Asked of the row just read, and not only by the claim below: an item
+	// that became ready in between was read here without its metadata.
+	if !model.BookDropClaim.Admits(item.State) {
+		return model.Book{}, fmt.Errorf("approve: %w (state %q)", ErrBookDropNotReviewable, item.State)
 	}
 
 	if libraryID == "" {
@@ -242,28 +266,34 @@ func (s *BookDropService) Approve(ctx context.Context, id, libraryID string) (mo
 		return model.Book{}, fmt.Errorf("approve: no placer for library %s", libraryID)
 	}
 
-	book := model.Book{
-		LibraryID:   libraryID,
-		Title:       fallback(item.Title, "Untitled"),
-		Author:      item.Author,
-		Format:      item.Format,
-		Description: item.Description,
-		Path:        item.Path,
-		HasCover:    item.HasCover,
-		CoverMime:   item.CoverMime,
+	claimed, err := s.move(ctx, id, model.BookDropClaim, item.Progress, item.ErrorMsg)
+	if err != nil {
+		return model.Book{}, err
 	}
-	// Route the extractor-supplied ISBN by length: book.ISBN is the
-	// ISBN-13 slot, book.ISBN10 is the 10-digit slot. Mirrors the
-	// length-based routing in enrichment.go so a Calibre PDF whose XMP
-	// only carries an ISBN-10 doesn't pollute the ISBN-13 column.
-	switch len(strings.TrimSpace(item.ISBN)) {
-	case 13:
-		book.ISBN = strings.TrimSpace(item.ISBN)
-	case 10:
-		book.ISBN10 = strings.TrimSpace(item.ISBN)
+	if !claimed {
+		return model.Book{}, fmt.Errorf("approve: %w", ErrBookDropNotReviewable)
 	}
+	book, err := s.importClaimed(ctx, item, libraryID, handle.Placer)
+	if err != nil {
+		release := model.BookDropTransition{To: item.State, From: []model.BookDropState{model.BookDropProcessing}}
+		// The caller hanging up is one way to get here, and the item must
+		// still be let go.
+		if _, rErr := s.move(context.WithoutCancel(ctx), id, release, item.Progress, item.ErrorMsg); rErr != nil {
+			slog.Error("approve: release item", "id", id, "err", rErr)
+		}
+		return book, err
+	}
+	s.requestAutoEnrich(ctx, book.ID)
+	return book, nil
+}
 
-	res, perr := handle.Placer.Place(ctx, PlaceSource{
+// importClaimed moves the item's file into the library and creates the
+// book around it. The caller holds the item (BookDropClaim).
+func (s *BookDropService) importClaimed(ctx context.Context, item model.BookDropItem, libraryID string, placer Placer) (model.Book, error) {
+	book := bookFromStaged(item)
+	book.LibraryID = libraryID
+
+	res, perr := placer.Place(ctx, PlaceSource{
 		Path:   item.Path,
 		Format: item.Format,
 		Author: book.Author,
@@ -317,11 +347,10 @@ func (s *BookDropService) Approve(ctx context.Context, id, libraryID string) (mo
 		}
 	}
 
-	if err := s.bdrop.MarkImported(ctx, item.ID, created.ID); err != nil {
+	if _, err := s.bdrop.MarkImported(ctx, item.ID, created.ID); err != nil {
 		return created, err
 	}
 	s.broadcast(item.ID)
-	s.requestAutoEnrich(ctx, created.ID)
 	return created, nil
 }
 
@@ -626,17 +655,49 @@ func (s *BookDropService) processingPathSet(ctx context.Context) (map[string]str
 	return out, nil
 }
 
+// Reject dismisses an item, one that is still being read included.
+// Rejecting a rejected item is a no-op; an imported one is a book by now
+// and answers ErrBookDropNotReviewable.
 func (s *BookDropService) Reject(ctx context.Context, id string) error {
-	if err := s.bdrop.SetState(ctx, id, model.BookDropRejected, 100, ""); err != nil {
+	moved, err := s.move(ctx, id, model.BookDropReject, 100, "")
+	if err != nil {
 		return err
 	}
-	// Clean up the pre-approval cover so a rejected file doesn't squat on disk.
-	if s.covers != nil {
-		if err := s.covers.DeleteBookDrop(id); err != nil {
-			slog.Warn("delete bookdrop cover", "id", id, "err", err)
+	if !moved {
+		item, err := s.bdrop.GetByID(ctx, id)
+		if err != nil {
+			return err
 		}
+		if item.State != model.BookDropRejected {
+			return fmt.Errorf("reject: %w", ErrBookDropNotReviewable)
+		}
+		return nil
 	}
-	s.broadcast(id)
+	// Clean up the pre-approval cover so a rejected file doesn't squat on disk.
+	s.deleteStagedCover(id)
+	return nil
+}
+
+func (s *BookDropService) deleteStagedCover(id string) {
+	if s.covers == nil {
+		return
+	}
+	if err := s.covers.DeleteBookDrop(id); err != nil {
+		slog.Warn("delete bookdrop cover", "id", id, "err", err)
+	}
+}
+
+// Redispatch queues every item a previous process left without a
+// conclusion. Its job may still be in the queue as well: whichever runs
+// second finds the item concluded and stops.
+func (s *BookDropService) Redispatch(ctx context.Context) error {
+	ids, err := s.bdrop.ListStranded(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		s.dispatch(ctx, id)
+	}
 	return nil
 }
 
@@ -647,9 +708,18 @@ func (s *BookDropService) broadcast(id string) {
 	_ = s.hub.Publish(sse.BookDropUpdated{ID: id})
 }
 
-func fallback(s, def string) string {
-	if s == "" {
-		return def
+// bookFromStaged is the book an approved item becomes, before it has a
+// library or a place in one. The filename stands in for a missing title
+// here as well as at ingest, because an item that failed extraction never
+// got that far and is approvable all the same.
+func bookFromStaged(item model.BookDropItem) model.Book {
+	book := model.Book{
+		Format:    item.Format,
+		Path:      item.Path,
+		HasCover:  item.HasCover,
+		CoverMime: item.CoverMime,
 	}
-	return s
+	book.ApplyEditable(item.EditableMetadata)
+	book.Title = cmp.Or(strings.TrimSpace(book.Title), StagedTitle(item.Path), "Untitled")
+	return book
 }

@@ -24,32 +24,13 @@ import (
 
 // fakeBookWriter records UpdateMetadata calls for the test.
 type fakeBookWriter struct {
-	called          []model.Book
-	err             error
-	folderPathCalls []folderPathCall
-	renameTxCalls   []repo.RenameFolderTxArgs
-	renameTxErr     error
-}
-
-type folderPathCall struct {
-	BookID     string
-	FolderPath string
-	Path       string
+	called []model.Book
+	err    error
 }
 
 func (f *fakeBookWriter) UpdateMetadata(ctx context.Context, b model.Book) error {
 	f.called = append(f.called, b)
 	return f.err
-}
-
-func (f *fakeBookWriter) SetFolderPath(ctx context.Context, bookID, folderPath, path string) error {
-	f.folderPathCalls = append(f.folderPathCalls, folderPathCall{BookID: bookID, FolderPath: folderPath, Path: path})
-	return nil
-}
-
-func (f *fakeBookWriter) RenameFolderTx(ctx context.Context, args repo.RenameFolderTxArgs) error {
-	f.renameTxCalls = append(f.renameTxCalls, args)
-	return f.renameTxErr
 }
 
 // fakeOrphans records orphan inserts for the rollback path.
@@ -130,23 +111,19 @@ func newPipelineWriter(
 // recordingRenamer substitutes the rename module at the pipeline's
 // Renamer seam and answers with a fixed outcome.
 type recordingRenamer struct {
-	calls []renamerCall
+	calls []string // the folders it was asked to move a book to
 	res   RenameOutcome
 }
 
-type renamerCall struct {
-	OldFolder, NewFolder string
-}
-
-func (r *recordingRenamer) Relocate(_ context.Context, _ model.Book, _ *LibraryHandle, oldFolder, newFolder string) RenameOutcome {
-	r.calls = append(r.calls, renamerCall{OldFolder: oldFolder, NewFolder: newFolder})
+func (r *recordingRenamer) Relocate(_ context.Context, _ model.Book, _ *LibraryHandle, newFolder string) RenameOutcome {
+	r.calls = append(r.calls, newFolder)
 	return r.res
 }
 
 // The pipeline's whole rename step is one call across the Renamer seam:
-// it hands over the folder delta it computed and reports the module's
+// it says which folder the book belongs in and reports the module's
 // outcome as its own facts, without reaching into rename internals.
-func TestMetadataWriter_Write_HandsTheFolderDeltaToTheRenamer(t *testing.T) {
+func TestMetadataWriter_Write_TellsTheRenamerWhereTheBookBelongs(t *testing.T) {
 	books := &fakeBookWriter{}
 	ren := &recordingRenamer{res: renameDone("Tolkien/The Hobbit")}
 	fs, err := local.New(t.TempDir())
@@ -173,8 +150,8 @@ func TestMetadataWriter_Write_HandsTheFolderDeltaToTheRenamer(t *testing.T) {
 	if len(ren.calls) != 1 {
 		t.Fatalf("Relocate called %d times, want exactly 1", len(ren.calls))
 	}
-	if ren.calls[0].OldFolder != oldFolder || ren.calls[0].NewFolder != "Tolkien/The Hobbit" {
-		t.Errorf("delta handed over = %+v, want the pipeline's computed old/new folders", ren.calls[0])
+	if ren.calls[0] != "Tolkien/The Hobbit" {
+		t.Errorf("asked for %q, want the folder the new title calls for", ren.calls[0])
 	}
 	if !out.FolderRenamed || out.NewFolderPath != "Tolkien/The Hobbit" {
 		t.Errorf("outcome = %+v, want the renamer's answer reported as the pipeline's facts", out)
@@ -381,11 +358,13 @@ func placedAt(bookID, key string) *fakeFiles {
 }
 
 type fakeFileRepo struct {
-	files     []model.File
-	listErr   error
-	stamped   []hashStamp
-	stampErr  error
-	relocated []relocateCall
+	files    []model.File
+	listErr  error
+	stamped  []hashStamp
+	stampErr error
+	shared   bool
+	moves    []fileMove
+	moveErr  error
 }
 
 type hashStamp struct {
@@ -394,9 +373,10 @@ type hashStamp struct {
 	Size   int64
 }
 
-type relocateCall struct {
-	FileID      string
-	NewLocation string
+// fileMove is one FileRepo.Move: what the renamer said had moved.
+type fileMove struct {
+	Files   []repo.FileLocationUpdate
+	Orphans []repo.PendingOrphanInsert
 }
 
 func (f *fakeFileRepo) ListByBook(ctx context.Context, bookID string) ([]model.File, error) {
@@ -406,9 +386,12 @@ func (f *fakeFileRepo) SetContentHash(ctx context.Context, fileID string, hash [
 	f.stamped = append(f.stamped, hashStamp{FileID: fileID, Hash: hash, Size: size})
 	return f.stampErr
 }
-func (f *fakeFileRepo) UpdateLocation(ctx context.Context, fileID, newLocation string) error {
-	f.relocated = append(f.relocated, relocateCall{FileID: fileID, NewLocation: newLocation})
-	return nil
+func (f *fakeFileRepo) FolderShared(context.Context, string, string, string) (bool, error) {
+	return f.shared, nil
+}
+func (f *fakeFileRepo) Move(_ context.Context, moved []repo.FileLocationUpdate, orphans []repo.PendingOrphanInsert) error {
+	f.moves = append(f.moves, fileMove{Files: moved, Orphans: orphans})
+	return f.moveErr
 }
 
 // TestMetadataWriter_Write_UnsupportedFormat_FullMirror covers the
@@ -664,8 +647,8 @@ func TestMetadataWriter_HashStampAfterFileWrite(t *testing.T) {
 
 // TestMetadataWriter_FolderRename_NewLayout exercises ADR-0003 §6
 // rename-on-edit for a Book that already lives in a folder. Asserts:
-// the dir actually moves on disk, files.location is rewritten to the
-// new prefix, and books.folder_path + path are persisted.
+// the dir actually moves on disk and the files row is reported at its new
+// location. What the books row makes of that is FileRepo.Move's.
 func TestMetadataWriter_FolderRename_NewLayout(t *testing.T) {
 	libRoot := t.TempDir()
 	// Rooted at "/", which is what boot builds for a local install
@@ -704,7 +687,7 @@ func TestMetadataWriter_FolderRename_NewLayout(t *testing.T) {
 		Books:    books,
 		LibStore: libStore,
 		Files:    files,
-		Renamer:  NewFolderRenamer(FolderRenamerDeps{Store: books, Files: files}),
+		Renamer:  NewFolderRenamer(FolderRenamerDeps{Files: files}),
 	})
 
 	folder := oldFolder
@@ -739,19 +722,11 @@ func TestMetadataWriter_FolderRename_NewLayout(t *testing.T) {
 		t.Errorf("new file missing: %v", err)
 	}
 
-	// files.location updated.
-	if len(files.relocated) != 1 {
-		t.Fatalf("relocated=%d want 1", len(files.relocated))
+	if len(files.moves) != 1 || len(files.moves[0].Files) != 1 {
+		t.Fatalf("moves=%+v want one, of one file", files.moves)
 	}
-	if files.relocated[0].NewLocation != wantFolder+"/hobbit.epub" {
-		t.Errorf("new location=%q", files.relocated[0].NewLocation)
-	}
-	// books.folder_path persisted.
-	if len(books.folderPathCalls) != 1 {
-		t.Fatalf("SetFolderPath calls=%d want 1", len(books.folderPathCalls))
-	}
-	if books.folderPathCalls[0].FolderPath != wantFolder {
-		t.Errorf("persisted folder=%q", books.folderPathCalls[0].FolderPath)
+	if got := files.moves[0].Files[0]; got.FileID != "f1" || got.Location != wantFolder+"/hobbit.epub" {
+		t.Errorf("moved=%+v", got)
 	}
 }
 
@@ -780,7 +755,7 @@ func TestMetadataWriter_FolderRename_NoChange(t *testing.T) {
 		Books:    books,
 		LibStore: libStore,
 		Files:    files,
-		Renamer:  NewFolderRenamer(FolderRenamerDeps{Store: books, Files: files}),
+		Renamer:  NewFolderRenamer(FolderRenamerDeps{Files: files}),
 	})
 
 	book := model.Book{
@@ -799,8 +774,8 @@ func TestMetadataWriter_FolderRename_NoChange(t *testing.T) {
 	if out.FolderRenamed {
 		t.Errorf("FolderRenamed=true on no-op edit")
 	}
-	if len(books.folderPathCalls) != 0 {
-		t.Errorf("SetFolderPath called %d times; want 0", len(books.folderPathCalls))
+	if len(files.moves) != 0 {
+		t.Errorf("Move called %d times; want 0", len(files.moves))
 	}
 }
 
@@ -910,7 +885,7 @@ func TestMetadataWriter_FolderRename_S3Renames(t *testing.T) {
 		LibStore: libStore,
 		Files:    files,
 		Renamer: NewFolderRenamer(FolderRenamerDeps{
-			Store: books, Files: files, Orphans: orphans, Grace: time.Hour,
+			Files: files, Orphans: orphans, Grace: time.Hour,
 		}),
 	})
 
@@ -944,14 +919,11 @@ func TestMetadataWriter_FolderRename_S3Renames(t *testing.T) {
 		t.Errorf("old key deleted prematurely; want sweeper-deferred: %v", err)
 	}
 
-	// Single RenameFolderTx call carries the orphan inserts for old keys.
-	if len(books.renameTxCalls) != 1 {
-		t.Fatalf("RenameFolderTx calls=%d want 1", len(books.renameTxCalls))
+	// A single Move carries the orphan inserts for old keys.
+	if len(files.moves) != 1 {
+		t.Fatalf("Move calls=%d want 1", len(files.moves))
 	}
-	tx := books.renameTxCalls[0]
-	if tx.NewFolder != wantFolder {
-		t.Errorf("tx.NewFolder=%q want %q", tx.NewFolder, wantFolder)
-	}
+	tx := files.moves[0]
 	if len(tx.Files) != 1 || tx.Files[0].Location != wantFolder+"/hobbit.epub" {
 		t.Errorf("tx.Files=%+v", tx.Files)
 	}
@@ -993,8 +965,9 @@ func TestMetadataWriter_FolderRename_BackendTxFailRollback(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	books := &fakeBookWriter{renameTxErr: errors.New("simulated tx failure")}
+	books := &fakeBookWriter{}
 	files := &fakeFileRepo{
+		moveErr: errors.New("simulated tx failure"),
 		files: []model.File{
 			{ID: "f1", Location: oldFolder + "/hobbit.epub", Format: "EPUB"},
 		},
@@ -1009,7 +982,7 @@ func TestMetadataWriter_FolderRename_BackendTxFailRollback(t *testing.T) {
 		LibStore: &fakeLibStore{handle: handle},
 		Files:    files,
 		Renamer: NewFolderRenamer(FolderRenamerDeps{
-			Store: books, Files: files, Orphans: orphans,
+			Files: files, Orphans: orphans,
 		}),
 	})
 
@@ -1059,7 +1032,9 @@ func TestMetadataWriter_FolderRename_BackendNoOrphansRepo(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	books := &fakeBookWriter{}
+	files := &fakeFileRepo{files: []model.File{
+		{ID: "f1", Location: folder + "/hobbit.epub", Format: "EPUB"},
+	}}
 	handle := &LibraryHandle{
 		Library: model.Library{ID: "lib1", Path: libRoot, BackendID: &backendID},
 		Storage: copyingBackend{fs},
@@ -1067,9 +1042,9 @@ func TestMetadataWriter_FolderRename_BackendNoOrphansRepo(t *testing.T) {
 	// The renamer is constructed without an orphan queue — the ADR-0005
 	// fail-closed pin lives in its decline, not in a missing renamer.
 	mw := NewMetadataWriter(MetadataWriterDeps{
-		Books:    books,
+		Books:    &fakeBookWriter{},
 		LibStore: &fakeLibStore{handle: handle},
-		Renamer:  NewFolderRenamer(FolderRenamerDeps{Store: books}),
+		Renamer:  NewFolderRenamer(FolderRenamerDeps{Files: files}),
 	})
 
 	book := model.Book{
@@ -1085,8 +1060,8 @@ func TestMetadataWriter_FolderRename_BackendNoOrphansRepo(t *testing.T) {
 	if out.FolderRenamed {
 		t.Error("FolderRenamed=true with nil Orphans; want false")
 	}
-	if len(books.renameTxCalls) != 0 {
-		t.Errorf("RenameFolderTx called %d times; want 0", len(books.renameTxCalls))
+	if len(files.moves) != 0 {
+		t.Errorf("Move called %d times; want 0", len(files.moves))
 	}
 }
 

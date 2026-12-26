@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path"
 	"time"
 
 	"github.com/blackforge/embookshelf/internal/db"
@@ -114,22 +115,6 @@ func (r *FileRepo) GetByLocation(ctx context.Context, libraryID, location string
 	return f, nil
 }
 
-// GetByContentHash returns every files row with the given content_hash.
-// Used for duplicate detection at scan time. An empty slice (not nil) is
-// returned when no rows match.
-func (r *FileRepo) GetByContentHash(ctx context.Context, hash []byte) ([]model.File, error) {
-	q := `
-		SELECT ` + fileCols + `
-		FROM files
-		WHERE content_hash = $1
-	`
-	rows, err := r.db.SQL.QueryContext(ctx, q, hash)
-	if err != nil {
-		return nil, err
-	}
-	return collect(rows, []model.File{}, r.scanFile)
-}
-
 // ExistsByLocation answers whether there is already a file at this
 // (library_id, location) key without fetching the full row.
 func (r *FileRepo) ExistsByLocation(ctx context.Context, libraryID, location string) (bool, error) {
@@ -197,8 +182,6 @@ func (r *FileRepo) ClearMissing(ctx context.Context, fileID string) error {
 	return execOne(ctx, r.db.SQL, q, fileID)
 }
 
-// DeleteMissingOlderThan purges rows whose missing_since is more
-// than ttl ago. Returns the count deleted. Rows where missing_since
 // Delete removes one files row. Used when the artifact it names is
 // deliberately discarded — today only a narration, whose bytes go with
 // it (#208).
@@ -207,6 +190,8 @@ func (r *FileRepo) Delete(ctx context.Context, fileID string) error {
 	return err
 }
 
+// DeleteMissingOlderThan purges rows whose missing_since is more
+// than ttl ago. Returns the count deleted. Rows where missing_since
 // IS NULL are not affected.
 func (r *FileRepo) DeleteMissingOlderThan(ctx context.Context, ttl time.Duration) (int64, error) {
 	cutoff := time.Now().Add(-ttl)
@@ -256,19 +241,126 @@ func (r *FileRepo) ListByBook(ctx context.Context, bookID string) ([]model.File,
 	return collect(rows, []model.File{}, r.scanFile)
 }
 
-// UpdateLocation moves a row to a new location within the same
-// library. Used by hash-based reattach when a file is renamed.
-// Returns ErrFileLocationTaken on (library_id, location) conflict.
-func (r *FileRepo) UpdateLocation(ctx context.Context, fileID, newLocation string) error {
-	const q = `UPDATE files SET location = $2 WHERE id = $1`
+// FolderShared reports whether a folder holds files that are not bookID's,
+// at any depth. A pre-storage-v2 row holds an absolute location (ADR-0030)
+// and is matched on the folder inside it.
+func (r *FileRepo) FolderShared(ctx context.Context, libraryID, bookID, folder string) (bool, error) {
+	const q = `
+		SELECT EXISTS (
+			SELECT 1 FROM files
+			WHERE library_id = $1 AND book_id IS DISTINCT FROM $2::uuid
+			  AND (starts_with(location, $3::text)
+			       OR (starts_with(location, '/') AND strpos(location, '/' || $3::text) > 0))
+		)`
+	var shared bool
+	err := r.db.SQL.QueryRowContext(ctx, q, libraryID, bookID, folder+"/").Scan(&shared)
+	return shared, err
+}
 
-	if err := execOne(ctx, r.db.SQL, q, fileID, newLocation); err != nil {
-		if ok, _ := dberr.IsUniqueViolation(err); ok {
-			return ErrFileLocationTaken
-		}
+// FileLocationUpdate says where one files row's bytes are now,
+// library-relative.
+type FileLocationUpdate struct {
+	FileID   string
+	Location string
+}
+
+// Move records that files now live somewhere else. It is the one write
+// of where a book lives: whoever moved the bytes names the files rows
+// and their new locations, and everything derived from those rows
+// follows in the same transaction. The primary files row decides
+// books.path and books.folder_path, and a Markdown rendition, which has
+// no files row of its own (ADR-0033 §4), goes along with the folder.
+//
+// orphans are the keys an object-store move left behind (ADR-0005).
+// They are enqueued in the same commit, so the sweeper either sees them
+// with the new locations in place or not at all.
+//
+// ErrFileLocationTaken when another file in the library holds a new
+// location, ErrNotFound when a row is gone. Either way nothing changed.
+func (r *FileRepo) Move(ctx context.Context, moved []FileLocationUpdate, orphans []PendingOrphanInsert) error {
+	tx, err := r.db.SQL.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	return nil
+	defer func() { _ = tx.Rollback() }()
+
+	books := make(map[string]struct{}, 1)
+	for _, m := range moved {
+		var bookID string
+		err := tx.QueryRowContext(ctx,
+			`UPDATE files SET location = $2 WHERE id = $1 RETURNING book_id`,
+			m.FileID, m.Location).Scan(nullText{Dst: &bookID})
+		if taken, _ := dberr.IsUniqueViolation(err); taken {
+			return ErrFileLocationTaken
+		}
+		if dberr.IsNotFound(err) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("move file %s: %w", m.FileID, err)
+		}
+		if bookID != "" {
+			books[bookID] = struct{}{}
+		}
+	}
+	for bookID := range books {
+		if err := followPrimaryFile(ctx, tx, bookID); err != nil {
+			return fmt.Errorf("move book %s: %w", bookID, err)
+		}
+	}
+	if err := insertPendingOrphansInTx(ctx, tx, orphans); err != nil {
+		return fmt.Errorf("enqueue pending_orphans: %w", err)
+	}
+	return tx.Commit()
+}
+
+// followPrimaryFile points a book at the folder its primary file is in.
+// The primary row is service.primaryOf's choice: the one in the book's
+// own format, else the first.
+func followPrimaryFile(ctx context.Context, tx *sql.Tx, bookID string) error {
+	var location, oldFolder string
+	err := tx.QueryRowContext(ctx, `
+		SELECT f.location, b.folder_path
+		FROM files f JOIN books b ON b.id = f.book_id
+		WHERE b.id = $1
+		ORDER BY (f.format = b.format) DESC, f.id
+		LIMIT 1
+	`, bookID).Scan(&location, nullText{Dst: &oldFolder})
+	if err != nil {
+		return err
+	}
+	if path.IsAbs(location) {
+		// A pre-storage-v2 row that did not move itself (ADR-0030):
+		// folder_path is library-relative and this cannot say what it is.
+		return nil
+	}
+
+	// A file at the library root is the flat layout, whose folder is NULL.
+	var folderArg any
+	prefix := ""
+	if folder := path.Dir(location); folder != "." {
+		folderArg, prefix = folder, folder+"/"
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE books SET folder_path = $2, path = $3, updated_at = now() WHERE id = $1
+	`, bookID, folderArg, location); err != nil {
+		return err
+	}
+	if oldFolder == "" {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `
+		UPDATE book_markdown_renditions
+		SET location = $2::text || substr(location, length($3::text) + 1)
+		WHERE book_id = $1 AND starts_with(location, $3::text)
+	`, bookID, prefix, oldFolder+"/")
+	return err
+}
+
+// UpdateLocation is Move for a single file with nothing left behind: a
+// rename made outside the app, found by the library scan.
+func (r *FileRepo) UpdateLocation(ctx context.Context, fileID, newLocation string) error {
+	return r.Move(ctx, []FileLocationUpdate{{FileID: fileID, Location: newLocation}}, nil)
 }
 
 // scanFile scans a files row into a model.File. s may be a *sql.Row or

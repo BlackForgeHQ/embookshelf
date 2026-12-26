@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"testing"
 
+	"github.com/blackforge/embookshelf/internal/sidecar"
 	"github.com/blackforge/embookshelf/internal/storage"
 )
 
@@ -125,7 +126,7 @@ func TestExtractBook_RefusesSVGCover(t *testing.T) {
 	src := memSourceFromBytes(raw)
 	defer func() { _ = src.Close() }()
 
-	res, err := ExtractBook(context.Background(), nil, src, "EPUB", "svg-cover.epub")
+	res, err := ExtractBook(context.Background(), src, "EPUB", "svg-cover.epub", sidecar.Sidecar{})
 	if err != nil {
 		t.Fatalf("ExtractBook: %v", err)
 	}
@@ -321,7 +322,7 @@ func TestExtractBook_NormalizesWhateverAProcessorReturns(t *testing.T) {
 			src := memSourceFromBytes([]byte("the stub never reads this"))
 			defer func() { _ = src.Close() }()
 
-			res, err := ExtractBook(context.Background(), nil, src, "EPUB", "")
+			res, err := ExtractBook(context.Background(), src, "EPUB", "", sidecar.Sidecar{})
 			if err != nil {
 				t.Fatalf("ExtractBook: %v", err)
 			}
@@ -357,7 +358,7 @@ func TestExtractBook_KeepsRealCoverWithSniffedType(t *testing.T) {
 	src := memSourceFromBytes(raw)
 	defer func() { _ = src.Close() }()
 
-	res, err := ExtractBook(context.Background(), nil, src, "CBZ", "ok.cbz")
+	res, err := ExtractBook(context.Background(), src, "CBZ", "ok.cbz", sidecar.Sidecar{})
 	if err != nil {
 		t.Fatalf("ExtractBook: %v", err)
 	}

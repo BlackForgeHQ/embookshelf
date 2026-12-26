@@ -9,7 +9,7 @@ import (
 	"github.com/blackforge/embookshelf/internal/model"
 )
 
-// bookFiles is the files-table seam of the LibraryHandle: the four
+// bookFiles is the files-table seam of the LibraryHandle: the
 // lookups that turn a book into its rows, over the narrow lister, with
 // the absence policy stated once instead of decided at each method
 // (#346 — a nil lister used to answer "no files" four separately-written
@@ -19,7 +19,7 @@ import (
 // wired (LibraryStoreDeps.Files nil), and it answers "this book has no
 // rows" everywhere, which is a book that is not placed. A lookup that
 // *failed* is never folded into that answer where the caller can act on
-// the difference: primary keeps its error, locations keeps its error;
+// the difference: primary keeps its error, all keeps its error;
 // only byID and primaryHash fold, because their callers treat the
 // answer as advisory (a serve falls through to not-found, a hash reads
 // as fresh).
@@ -27,10 +27,9 @@ type bookFiles struct {
 	lister BookFileLister
 }
 
-// locations lists the storage keys belonging to a book. A nil error
-// with no keys is the normal answer for a book whose files were never
-// backfilled.
-func (bf bookFiles) locations(ctx context.Context, bookID string) ([]string, error) {
+// all lists a book's rows. A nil error with none is the normal answer
+// for a book whose files were never backfilled.
+func (bf bookFiles) all(ctx context.Context, bookID string) ([]model.File, error) {
 	if bf.lister == nil {
 		return nil, nil
 	}
@@ -38,13 +37,7 @@ func (bf bookFiles) locations(ctx context.Context, bookID string) ([]string, err
 	if err != nil {
 		return nil, fmt.Errorf("list files for book %s: %w", bookID, err)
 	}
-	out := make([]string, 0, len(list))
-	for _, f := range list {
-		if f.Location != "" {
-			out = append(out, f.Location)
-		}
-	}
-	return out, nil
+	return list, nil
 }
 
 // byID returns one of a book's files rows by id.

@@ -131,9 +131,14 @@ func newDetailFixture(t *testing.T) detailFixture {
 	if err != nil {
 		t.Fatalf("Insert bookdrop item: %v", err)
 	}
-	if err := bdropRepo.SetMetadata(ctx, item.ID,
-		"Dune", "Frank Herbert", "", "en", "", false, ""); err != nil {
-		t.Fatalf("SetMetadata: %v", err)
+	if _, err := bdropRepo.Transition(ctx, item.ID, model.BookDropBegin, 10, ""); err != nil {
+		t.Fatalf("Transition: %v", err)
+	}
+	if _, err := bdropRepo.MarkReady(ctx, model.BookDropItem{
+		ID:               item.ID,
+		EditableMetadata: model.EditableMetadata{Title: "Dune", Author: "Frank Herbert", Language: "en"},
+	}); err != nil {
+		t.Fatalf("MarkReady: %v", err)
 	}
 
 	// The handle carries no Storage, so the write pipeline plans neither

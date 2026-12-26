@@ -242,8 +242,8 @@ func TestDeleteBookReadsLocationsBeforeTheRowGoesAndRemovesBytesAfter(t *testing
 	if !*files.rowSeen {
 		t.Error("locations were read after the row was deleted; the files rows have cascaded by then and the snapshot is empty")
 	}
-	if len(store.rowSeen) != 2 {
-		t.Fatalf("storage saw %d deletes, want 2", len(store.rowSeen))
+	if len(store.rowSeen) != 3 {
+		t.Fatalf("storage saw %d deletes, want 3: both files and the sidecar", len(store.rowSeen))
 	}
 	for i, present := range store.rowSeen {
 		if present {
@@ -277,6 +277,7 @@ func TestDeleteBookRemovesLocalBytesAtTheirAbsoluteKeys(t *testing.T) {
 	want := []string{
 		filepath.Join(fx.root, "Author/Title/book.epub"),
 		filepath.Join(fx.root, "Author/Title/book.mp3"),
+		filepath.Join(fx.root, "Author/Title/metadata.embookshelf.json"),
 	}
 	sort.Strings(want)
 	if len(store.deleted) != len(want) {
@@ -323,8 +324,8 @@ func TestDeleteBookEnqueuesPendingOrphansOnBackendBackedLibrary(t *testing.T) {
 	if len(orphans.rowSeen) != 1 || orphans.rowSeen[0] {
 		t.Errorf("orphans were enqueued while the row still existed (%v)", orphans.rowSeen)
 	}
-	if len(orphans.rows) != 2 {
-		t.Fatalf("enqueued %d orphans, want 2", len(orphans.rows))
+	if len(orphans.rows) != 3 {
+		t.Fatalf("enqueued %d orphans, want 3: both files and the sidecar", len(orphans.rows))
 	}
 	for _, row := range orphans.rows {
 		if row.LibraryID != fx.lib.ID {
@@ -374,8 +375,8 @@ func TestDeleteBookReportsByteCleanupFailureInsteadOfFailingTheCall(t *testing.T
 		t.Errorf("warnings = %v, want one naming the book files step", got)
 	}
 	// The other key still went: one unreachable object must not strand the rest.
-	if len(store.deleted) != 1 || !strings.HasSuffix(store.deleted[0], "book.mp3") {
-		t.Errorf("deleted = %v, want the mp3 removed anyway", store.deleted)
+	if len(store.deleted) != 2 || !strings.HasSuffix(store.deleted[0], "book.mp3") {
+		t.Errorf("deleted = %v, want the mp3 and the sidecar removed anyway", store.deleted)
 	}
 }
 

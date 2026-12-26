@@ -25,7 +25,7 @@ func TestBookFilesAbsencePolicy(t *testing.T) {
 	book := model.Book{ID: "b1", Format: "EPUB"}
 	none := bookFiles{}
 
-	if locs, err := none.locations(ctx, "b1"); err != nil || len(locs) != 0 {
+	if locs, err := none.all(ctx, "b1"); err != nil || len(locs) != 0 {
 		t.Errorf("nil lister locations = (%v, %v), want empty and no error", locs, err)
 	}
 	if _, found := none.byID(ctx, "b1", "f1"); found {
@@ -42,7 +42,7 @@ func TestBookFilesAbsencePolicy(t *testing.T) {
 		return nil, errors.New("db unavailable")
 	})}
 	// The two arms whose callers act on the difference keep the error…
-	if _, err := broken.locations(ctx, "b1"); err == nil {
+	if _, err := broken.all(ctx, "b1"); err == nil {
 		t.Error("a failed listing read as an empty book — the delete would drop the byte cleanup silently")
 	}
 	if _, _, err := broken.primary(ctx, book); err == nil {

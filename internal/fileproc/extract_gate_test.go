@@ -2,7 +2,11 @@
 
 package fileproc
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/blackforge/embookshelf/internal/model"
+)
 
 // The audio-field gate ExtractBook applies (#335): duration and
 // narrator survive only onto an audio format. It used to live as a
@@ -10,7 +14,10 @@ import "testing"
 // keeps the fold from quietly widening the fields non-audio rows carry.
 func TestGateAudioFieldsZeroesNonAudioFormats(t *testing.T) {
 	secs := 321
-	in := Metadata{Title: "Dune", DurationSeconds: &secs, Narrator: "A Voice"}
+	in := Metadata{
+		EditableMetadata: model.EditableMetadata{Title: "Dune"},
+		DurationSeconds:  &secs, Narrator: "A Voice",
+	}
 
 	for _, format := range []string{"EPUB", "PDF", "CBZ", "TXT", ""} {
 		out := gateAudioFields(in, format)

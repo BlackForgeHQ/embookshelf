@@ -14,9 +14,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/blackforge/embookshelf/internal/jobs"
-	"github.com/blackforge/embookshelf/internal/queue"
-	"github.com/blackforge/embookshelf/internal/repo"
 	"github.com/blackforge/embookshelf/internal/service"
 )
 
@@ -81,23 +78,5 @@ func (w *Watcher) scan(ctx context.Context) {
 	})
 	if err != nil && !errors.Is(err, context.Canceled) {
 		slog.Warn("bookdrop scan failed", "err", err)
-	}
-}
-
-// DiscoverOnStartup re-queues items that were persisted in 'discovered' or
-// 'processing' state but whose river job didn't complete before shutdown.
-// Call once after the queue.Client is ready.
-func DiscoverOnStartup(ctx context.Context, bdropRepo *repo.BookDropRepo, q queue.Client) {
-	items, err := bdropRepo.List(ctx)
-	if err != nil {
-		slog.Warn("bookdrop re-discover failed", "err", err)
-		return
-	}
-	for _, it := range items {
-		if it.State == "discovered" || it.State == "processing" {
-			if err := q.Enqueue(ctx, jobs.BookDropIngestArgs{ItemID: it.ID}); err != nil {
-				slog.Warn("bookdrop re-enqueue failed", "id", it.ID, "err", err)
-			}
-		}
 	}
 }

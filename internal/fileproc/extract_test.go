@@ -4,13 +4,14 @@ package fileproc
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/blackforge/embookshelf/internal/sidecar"
 )
 
 func TestExtractBook_NilSourceReturnsError(t *testing.T) {
-	if _, err := ExtractBook(context.Background(), nil, nil, "EPUB", "x.epub"); err == nil {
+	if _, err := ExtractBook(context.Background(), nil, "EPUB", "x.epub", sidecar.Sidecar{}); err == nil {
 		t.Fatal("expected error on nil source")
 	}
 }
@@ -96,48 +97,26 @@ func TestDispatchKeyOrFormat(t *testing.T) {
 	}
 }
 
-func TestLayerSidecar_Overlays(t *testing.T) {
-	m := Metadata{Title: "Original", Author: "Original Author"}
-	s := sidecar.Sidecar{Title: "Override", Description: "Synopsis"}
-	out := layerSidecar(m, s)
-	if out.Title != "Override" {
-		t.Errorf("Title=%q want Override", out.Title)
+// Every editable field a sidecar can carry reaches the result, and an
+// empty one leaves what the file said alone. Which fields those are is
+// model.MergeEditable's business; this pins that ExtractBook asks it.
+func TestExtractBook_SidecarOverlaysEveryField(t *testing.T) {
+	side := sidecar.Sidecar{
+		Title: "Override", Subtitle: "S", Description: "Synopsis", Publisher: "Ace",
+		PublishedDate: "1965-08-01", ISBN: "978-0-441-17271-9", Series: "Dune",
+		SeriesIndex: 1, Tags: []string{"desert"}, Genres: []string{"SF"},
 	}
-	if out.Author != "Original Author" {
-		t.Errorf("Author=%q want preserved", out.Author)
-	}
-	if out.Description != "Synopsis" {
-		t.Errorf("Description=%q want Synopsis", out.Description)
-	}
-}
+	doc := []byte(`<FictionBook><description><title-info>` +
+		`<book-title>Original</book-title><author><last-name>Herbert</last-name></author><lang>en</lang>` +
+		`</title-info></description></FictionBook>`)
 
-func TestLayerSidecar_ISBNOverlay(t *testing.T) {
-	m := Metadata{Title: "Original", ISBN: "0000000000"}
-	s := sidecar.Sidecar{ISBN: "978-0-441-17271-9"}
-	out := layerSidecar(m, s)
-	if out.ISBN != "978-0-441-17271-9" {
-		t.Errorf("ISBN=%q want 978-0-441-17271-9", out.ISBN)
+	got, err := ExtractBook(context.Background(), memSourceFromBytes(doc), "FB2", "x.fb2", side)
+	if err != nil {
+		t.Fatalf("ExtractBook: %v", err)
 	}
-	if out.Title != "Original" {
-		t.Errorf("Title=%q want preserved", out.Title)
-	}
-}
-
-func TestLayerSidecar_EmptyISBNDoesNotOverwrite(t *testing.T) {
-	m := Metadata{ISBN: "978-0-7432-7356-5"}
-	out := layerSidecar(m, sidecar.Sidecar{})
-	if out.ISBN != "978-0-7432-7356-5" {
-		t.Errorf("ISBN=%q want preserved", out.ISBN)
-	}
-}
-
-func TestLayerSidecar_EmptySidecarLeavesFieldsAlone(t *testing.T) {
-	m := Metadata{Title: "Keep", Language: "en"}
-	out := layerSidecar(m, sidecar.Sidecar{})
-	if out.Title != "Keep" {
-		t.Errorf("Title=%q want Keep", out.Title)
-	}
-	if out.Language != "en" {
-		t.Errorf("Language=%q want en", out.Language)
+	want := side
+	want.Author, want.Language = "Herbert", "en" // from the file; the sidecar is silent
+	if !reflect.DeepEqual(got.EditableMetadata, want) {
+		t.Errorf("EditableMetadata = %+v, want %+v", got.EditableMetadata, want)
 	}
 }

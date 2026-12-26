@@ -57,9 +57,8 @@ func (r *PendingOrphanRepo) Insert(ctx context.Context, rows []PendingOrphanInse
 }
 
 // insertPendingOrphansInTx is the tx-bound counterpart to
-// PendingOrphanRepo.Insert. Used by the BookRepo rename-folder tx so
-// orphan inserts commit (or roll back) atomically with the
-// files+books updates.
+// PendingOrphanRepo.Insert. Used by FileRepo.Move so orphan inserts
+// commit (or roll back) atomically with the files and books updates.
 func insertPendingOrphansInTx(ctx context.Context, tx *sql.Tx, rows []PendingOrphanInsert) error {
 	if len(rows) == 0 {
 		return nil
