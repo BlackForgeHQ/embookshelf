@@ -27,8 +27,9 @@ export function VersionRows({
 }) {
   // The rendition row appears only when ready: Versions lists artifacts
   // that exist, not work in flight — pending/failed live on the guide
-  // tab and the settings card.
-  const markdown = useApiQuery(bookMarkdownQuery(bookId))
+  // tab and the settings card. It polls all the same, so a conversion
+  // Generate EPUB starts below adds its row when it lands.
+  const markdown = useApiQuery(bookMarkdownQuery(bookId), pollWhileMoving())
   const md = artifactView(markdown.data).ready ? markdown.data : null
 
   const convertible = isConvertibleFormat(format)

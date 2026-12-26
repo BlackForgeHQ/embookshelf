@@ -137,8 +137,9 @@ func TestEpubRenderRecordFailureIsLoudAndRetryable(t *testing.T) {
 	}
 }
 
-// TestEpubRenderWaitsForTheMarkdownRendition — a pending markdown stage
-// is loud on the row but transient for the queue.
+// TestEpubRenderWaitsForTheMarkdownRendition — waiting for the markdown
+// stage is not a failure: the row stays running, which is what keeps a
+// status poll going until the EPUB lands, and the queue retries.
 func TestEpubRenderWaitsForTheMarkdownRendition(t *testing.T) {
 	store := &fakeEpubStore{}
 	deps := epubDeps(store, &epubRecorder{})
@@ -157,8 +158,8 @@ func TestEpubRenderWaitsForTheMarkdownRendition(t *testing.T) {
 	if errors.Is(err, jobs.ErrDoNotRetry) {
 		t.Fatal("pending must stay retryable — the retry is the wait")
 	}
-	if store.failed != "waiting for the markdown rendition" {
-		t.Fatalf("row error = %q", store.failed)
+	if !store.running || store.failed != "" {
+		t.Fatalf("running = %v, row error = %q; want a running row", store.running, store.failed)
 	}
 }
 

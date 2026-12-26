@@ -45,6 +45,9 @@ type renditionRouteSpec struct {
 	// the EPUB both still own outright. A non-nil gate has already
 	// written the response before returning false.
 	formatGate func(c *gin.Context, s bookScope) bool
+	// fromMarkdown says the artifact is built from the Markdown rendition
+	// (ADR-0034 §5): the EPUB, and a Convertible book's guide.
+	fromMarkdown bool
 	// requestOp labels the server-error log line.
 	requestOp string
 	// request asks for the rendition — service.RenditionRequests.One,
@@ -56,7 +59,7 @@ type renditionRouteSpec struct {
 
 // renditionGenerate is the shared gate chain behind every generate
 // button: nil-store → Convertible → requireConverter → requireQueue →
-// request+202. The order is load-bearing — the instant refusals answer
+// the Markdown it is built from → request+202. The order is load-bearing — the instant refusals answer
 // the click now rather than a job failing in thirty seconds. The
 // Start-before-Enqueue ordering and the phantom-pending compensation
 // live in the request module, not here (#317). The middle step is a
@@ -88,6 +91,13 @@ func (h *Handler) renditionGenerate(c *gin.Context, s bookScope, spec renditionR
 	}
 	if _, ok := h.requireQueue(c); !ok {
 		return
+	}
+	if spec.fromMarkdown && h.markdown != nil && model.Convertible(s.Book.Format) {
+		// Reading requests a rendition that is missing or stale, so its
+		// row is pending before the 202 and the status poll this click
+		// starts has something to follow. Best effort: the artifact's own
+		// job reads again, and is where a failure gets recorded.
+		_, _ = h.markdown.Text(ctx, s.Book, 0)
 	}
 	if err := spec.request(ctx, s.Book.ID); err != nil {
 		writeServerError(c, spec.requestOp, err)

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 import { VersionRows } from "@/components/book/VersionRows"
@@ -21,8 +21,11 @@ let epubReply: unknown = { state: "none", stale: false }
 beforeEach(() => {
   markdownReply = { state: "none", stale: false }
   epubReply = { state: "none", stale: false }
-  vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    if (url === "/api/v1/books/b1/epub" && init?.method === "POST") {
+      return Promise.resolve(reply(202, null))
+    }
     if (url === "/api/v1/books/b1/markdown") {
       return Promise.resolve(reply(200, markdownReply))
     }
@@ -170,4 +173,33 @@ it("shows generating state while the chain runs", async () => {
   await waitFor(() => {
     expect(screen.getByText(/Generating EPUB/)).toBeTruthy()
   })
+})
+
+// Generating an EPUB makes the Markdown rendition on the way, and both
+// belong in this list once they exist.
+it("shows the Markdown that Generate EPUB made on the way", async () => {
+  vi.useFakeTimers()
+  try {
+    renderRows({ isAdmin: true })
+    const generate = await vi.waitFor(() =>
+      screen.getByRole("button", { name: /Generate EPUB/ })
+    )
+    // The server has both rows pending before it answers the POST.
+    markdownReply = { state: "pending", stale: false }
+    epubReply = { state: "pending", stale: false }
+    fireEvent.click(generate)
+    await vi.waitFor(() => {
+      expect(screen.getByText(/Generating EPUB\. This can/)).toBeTruthy()
+    })
+
+    markdownReply = { state: "ready", stale: false, sizeBytes: 1 }
+    epubReply = { state: "ready", stale: false }
+    await vi.advanceTimersByTimeAsync(5000)
+    await vi.waitFor(() => {
+      expect(screen.getByText("Dune.epub")).toBeTruthy()
+      expect(screen.getByText("Dune.md")).toBeTruthy()
+    })
+  } finally {
+    vi.useRealTimers()
+  }
 })

@@ -118,6 +118,7 @@ func (h *Handler) BookGuideGenerate(c *gin.Context, s bookScope) {
 		unavailableMsg:  guidesDisabledMsg,
 		unavailableCode: CodeGuidesDisabled,
 		formatGate:      h.guidePreflightConvertible,
+		fromMarkdown:    true,
 		requestOp:       "queue guide generation",
 		request: func(ctx context.Context, bookID string) error {
 			// Through the runner's shared request module, so the button
@@ -137,8 +138,8 @@ func (h *Handler) BookGuideGenerate(c *gin.Context, s bookScope) {
 // book whose text depends on an unconfigured converter, or on a
 // conversion that already failed — whose message travels verbatim,
 // because it is the thing the admin has to act on. Everything else —
-// missing, stale, converting — is the job's to handle; the guide's
-// retry is the wait.
+// missing, stale, converting — is not a refusal: the chain requests what
+// is needed (fromMarkdown) and the guide's retry is the wait.
 func (h *Handler) guidePreflightConvertible(c *gin.Context, s bookScope) bool {
 	if !model.Convertible(s.Book.Format) || h.renditions == nil {
 		return true
@@ -148,7 +149,7 @@ func (h *Handler) guidePreflightConvertible(c *gin.Context, s bookScope) bool {
 	}
 	rendition, err := h.renditions.GetByBookID(c.Request.Context(), s.Book.ID)
 	if errors.Is(err, repo.ErrNotFound) {
-		// No row is fine: the guide job requests the conversion itself.
+		// No row is fine: the generate chain requests the conversion.
 		return true
 	}
 	if err != nil {

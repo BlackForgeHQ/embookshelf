@@ -43,7 +43,10 @@ type Handler struct {
 	// generate chain and the bulk settings run both go through them.
 	mdRequests   *service.RenditionRequests
 	epubRequests *service.RenditionRequests
-	audiobooks   *service.AudiobookService
+	// markdown is the feed guides and EPUBs are built from; nil when the
+	// converter pieces are not wired.
+	markdown   *service.MarkdownFeed
+	audiobooks *service.AudiobookService
 	// oidcSettings applies a settings submission as one decision (#195).
 	oidcSettings *service.OIDCSettingsService
 	stats        *service.StatsService
@@ -206,6 +209,9 @@ type RenditionDeps struct {
 	// job args cannot be paired wrong here.
 	MarkdownRequests *service.RenditionRequests
 	EpubRequests     *service.RenditionRequests
+	// Feed reads the Markdown rendition, requesting it when it is missing
+	// or stale — the guide and EPUB jobs' own source.
+	Feed *service.MarkdownFeed
 }
 
 // NewDiscovery builds the discovery group.
@@ -337,6 +343,7 @@ func New(p PlatformDeps, l LibraryDeps, d DiscoveryDeps, a AccountDeps, e EmailD
 		epubRenditions: newEpubRenditionStore(d.renditions.Epub),
 		mdRequests:     d.renditions.MarkdownRequests,
 		epubRequests:   d.renditions.EpubRequests,
+		markdown:       d.renditions.Feed,
 		audiobooks:     d.audiobooks,
 
 		auth: a.auth, users: a.users, devices: a.devices,

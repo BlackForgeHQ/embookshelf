@@ -78,6 +78,7 @@ func (h *Handler) BookEpubGenerate(c *gin.Context, s bookScope) {
 		available:         h.epubRenditions != nil && h.epubRequests != nil,
 		unavailableMsg:    "generated EPUBs are unavailable",
 		notConvertibleMsg: "only " + model.ConvertibleFormatList() + " books can become a generated EPUB",
+		fromMarkdown:      true,
 		requestOp:         "request epub render",
 		request:           h.epubRequests.One,
 	})
