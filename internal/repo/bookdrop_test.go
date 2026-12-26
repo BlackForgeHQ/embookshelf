@@ -220,9 +220,9 @@ func assertBookDropFields(t *testing.T, where string, got, want model.BookDropIt
 	}
 }
 
-// Insert → SetMetadata → SetAudio → SetContentHash → MarkImported →
-// SetState builds one row that has a distinct value in every column,
-// then reads it back through all three read paths. Insert's RETURNING
+// Insert → MarkReady → SetContentHash → MarkImported builds one row that
+// has a distinct value in every column, then reads it back through all
+// three read paths. Insert's RETURNING
 // and the three SELECTs render the same column list, and every read
 // lands through the same scan.
 func TestBookDropRepo_RoundTripPreservesEveryField(t *testing.T) {
@@ -262,23 +262,24 @@ func TestBookDropRepo_RoundTripPreservesEveryField(t *testing.T) {
 	}
 	want.ID = inserted.ID
 
-	if err := bdr.SetMetadata(ctx, want.ID, want.EditableMetadata, want.HasCover, want.CoverMime); err != nil {
-		t.Fatalf("SetMetadata: %v", err)
+	if _, err := bdr.Transition(ctx, want.ID, model.BookDropBegin, 10, ""); err != nil {
+		t.Fatalf("Transition: %v", err)
 	}
-	if err := bdr.SetAudio(ctx, want.ID, want.DurationSeconds, want.Narrator, want.Chapters); err != nil {
-		t.Fatalf("SetAudio: %v", err)
+	if moved, err := bdr.MarkReady(ctx, want); err != nil || !moved {
+		t.Fatalf("MarkReady: moved = %v, err = %v", moved, err)
 	}
 	if err := bdr.SetContentHash(ctx, want.ID, want.ContentHash); err != nil {
 		t.Fatalf("SetContentHash: %v", err)
 	}
-	if err := bdr.MarkImported(ctx, want.ID, *want.BookID); err != nil {
-		t.Fatalf("MarkImported: %v", err)
+	if moved, err := bdr.MarkImported(ctx, want.ID, *want.BookID); err != nil || !moved {
+		t.Fatalf("MarkImported: moved = %v, err = %v", moved, err)
 	}
-	// Last, so state and progress end on values no other write produces:
-	// 'failed' is not what any earlier step set, and 42 is not the 100
-	// SetMetadata and MarkImported both write.
-	if err := bdr.SetState(ctx, want.ID, want.State, want.Progress, want.ErrorMsg); err != nil {
-		t.Fatalf("SetState: %v", err)
+	// Last, and straight into the table, so state, progress and error end
+	// on values no write above produces. No transition leaves 'imported'.
+	if _, err := d.SQL.ExecContext(ctx,
+		`UPDATE bookdrop_items SET state = $2, progress = $3, error_msg = $4 WHERE id = $1`,
+		want.ID, string(want.State), want.Progress, want.ErrorMsg); err != nil {
+		t.Fatalf("force state: %v", err)
 	}
 
 	byID, err := bdr.GetByID(ctx, want.ID)
@@ -315,8 +316,7 @@ func TestBookDropRepo_RoundTripPreservesEveryField(t *testing.T) {
 }
 
 // The nullable columns must come back as nil rather than as a zero
-// value, and SetAudio(nil chapters) must not be confused with an empty
-// list. A scanner adapter that swallowed NULL into a non-nil empty slice
+// value, and nil chapters must not be confused with an empty list. A scanner adapter that swallowed NULL into a non-nil empty slice
 // would pass the round-trip above and fail here.
 func TestBookDropRepo_NullableColumnsStayNil(t *testing.T) {
 	d := repotest.New(t)
@@ -328,9 +328,12 @@ func TestBookDropRepo_NullableColumnsStayNil(t *testing.T) {
 		t.Fatalf("Insert: %v", err)
 	}
 
+	if _, err := bdr.Transition(ctx, item.ID, model.BookDropBegin, 10, ""); err != nil {
+		t.Fatalf("Transition: %v", err)
+	}
 	// duration NULL, chapters NULL, narrator ''.
-	if err := bdr.SetAudio(ctx, item.ID, nil, "", nil); err != nil {
-		t.Fatalf("SetAudio: %v", err)
+	if _, err := bdr.MarkReady(ctx, model.BookDropItem{ID: item.ID}); err != nil {
+		t.Fatalf("MarkReady: %v", err)
 	}
 	got, err := bdr.GetByID(ctx, item.ID)
 	if err != nil {
@@ -348,19 +351,85 @@ func TestBookDropRepo_NullableColumnsStayNil(t *testing.T) {
 	if got.ContentHash != nil {
 		t.Errorf("ContentHash = %x, want nil", got.ContentHash)
 	}
+}
 
-	// An explicitly empty chapter list is stored as an empty JSON array
-	// and read back as "no chapter data" — the reader has nothing
-	// downstream that tells the two apart, and books.chapters behaves the
-	// same way.
-	if err := bdr.SetAudio(ctx, item.ID, nil, "", []model.Chapter{}); err != nil {
-		t.Fatalf("SetAudio empty: %v", err)
-	}
-	got, err = bdr.GetByID(ctx, item.ID)
+// TestBookDropGuardAgreesWithTheModel — the SQL guard on every state
+// write is array membership over the transition's From, and this holds the
+// rendering to the declaration for every state × move.
+func TestBookDropGuardAgreesWithTheModel(t *testing.T) {
+	d := repotest.New(t)
+	ctx := t.Context()
+	bdr := repo.NewBookDropRepo(d)
+	bookID := bookDropBookID(t, d)
+	item, err := bdr.Insert(ctx, "/drop/guard.epub", "EPUB", 1)
 	if err != nil {
-		t.Fatalf("GetByID after empty chapters: %v", err)
+		t.Fatalf("Insert: %v", err)
 	}
-	if got.Chapters != nil {
-		t.Errorf("Chapters = %v after an empty list, want nil", got.Chapters)
+
+	plain := func(tr model.BookDropTransition) func() (bool, error) {
+		return func() (bool, error) { return bdr.Transition(ctx, item.ID, tr, 0, "") }
+	}
+	moves := map[string]struct {
+		tr   model.BookDropTransition
+		make func() (bool, error)
+	}{
+		"begin":     {model.BookDropBegin, plain(model.BookDropBegin)},
+		"fail":      {model.BookDropFail, plain(model.BookDropFail)},
+		"claim":     {model.BookDropClaim, plain(model.BookDropClaim)},
+		"reject":    {model.BookDropReject, plain(model.BookDropReject)},
+		"extracted": {model.BookDropExtracted, func() (bool, error) { return bdr.MarkReady(ctx, model.BookDropItem{ID: item.ID}) }},
+		"import":    {model.BookDropImport, func() (bool, error) { return bdr.MarkImported(ctx, item.ID, bookID) }},
+	}
+	for _, from := range []model.BookDropState{
+		model.BookDropDiscovered, model.BookDropProcessing, model.BookDropReady,
+		model.BookDropFailed, model.BookDropImported, model.BookDropRejected,
+	} {
+		for name, m := range moves {
+			if _, err := d.SQL.ExecContext(ctx,
+				`UPDATE bookdrop_items SET state = $2 WHERE id = $1`, item.ID, string(from)); err != nil {
+				t.Fatalf("force state %q: %v", from, err)
+			}
+			moved, err := m.make()
+			if err != nil {
+				t.Fatalf("%s from %q: %v", name, from, err)
+			}
+			if want := m.tr.Admits(from); moved != want {
+				t.Errorf("%s from %q: moved = %v, model Admits = %v", name, from, moved, want)
+			}
+			got, err := bdr.GetByID(ctx, item.ID)
+			if err != nil {
+				t.Fatalf("GetByID: %v", err)
+			}
+			want := from
+			if moved {
+				want = m.tr.To
+			}
+			if got.State != want {
+				t.Errorf("%s from %q: state = %q, want %q", name, from, got.State, want)
+			}
+		}
+	}
+
+	if _, err := bdr.Transition(ctx, "00000000-0000-0000-0000-000000000000", model.BookDropBegin, 0, ""); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("Transition on a missing id: err = %v, want ErrNotFound", err)
+	}
+}
+
+// List shows the newest 500 and stops. A boot that recovered from that
+// list left everything older waiting for good.
+func TestBookDropListStrandedIsNotCapped(t *testing.T) {
+	d := repotest.New(t)
+	if _, err := d.SQL.ExecContext(t.Context(), `
+		INSERT INTO bookdrop_items (path, state)
+		SELECT '/drop/' || n, CASE n % 3 WHEN 0 THEN 'ready' WHEN 1 THEN 'discovered' ELSE 'processing' END
+		FROM generate_series(1, 900) n`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	ids, err := repo.NewBookDropRepo(d).ListStranded(t.Context())
+	if err != nil {
+		t.Fatalf("ListStranded: %v", err)
+	}
+	if len(ids) != 600 {
+		t.Errorf("ListStranded returned %d items, want the 600 discovered and processing ones", len(ids))
 	}
 }
