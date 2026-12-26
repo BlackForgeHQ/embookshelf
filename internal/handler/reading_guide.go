@@ -289,6 +289,7 @@ func (h *Handler) SettingsReadingGuideEstimate(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"books":          est.Books,
 		"fullTextBooks":  est.FullTextBooks,
+		"needConverter":  est.NeedConverter,
 		"maxInputTokens": est.MaxInputTokens,
 		"totalBooks":     est.TotalBooks,
 		"booksWithGuide": est.BooksWithGuide,

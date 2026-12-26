@@ -101,6 +101,9 @@ export const saveReadingGuideSettings = defineMutation({
 export type GuideRunEstimate = {
   books: number
   fullTextBooks: number
+  // Books only the converter can read, while it is not configured. They
+  // cost nothing and get no guide.
+  needConverter: number
   maxInputTokens: number
   // Library coverage, not run state — a reload does not reset it and a
   // run started before the last restart still shows up.

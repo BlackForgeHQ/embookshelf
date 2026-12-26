@@ -197,8 +197,9 @@ export function ReadingGuidesPanel() {
         </Field>
         <p className="t-small mb-4">
           About {Math.round(form.textCap / 4).toLocaleString()} tokens, roughly
-          the first {Math.round(form.textCap / 1600)} pages. Only EPUBs send
-          text; PDFs, comics and audiobooks are described from their metadata.
+          the first {Math.round(form.textCap / 1600)} pages. EPUBs send
+          text, and so do PDFs when the converter is configured; comics and
+          audiobooks are described from their metadata.
         </p>
 
         <Toggle
@@ -274,6 +275,13 @@ function GuideRunCard() {
                   {est.fullTextBooks.toLocaleString()} of them read in full.
                   {working ? " Generating…" : null}
                 </p>
+                {est.needConverter > 0 ? (
+                  <p className="t-small mb-1">
+                    The converter extension is not configured, so{" "}
+                    {est.needConverter.toLocaleString()} of them will get no
+                    guide.
+                  </p>
+                ) : null}
                 <p className="t-small mb-4">
                   Up to <strong>{est.maxInputTokens.toLocaleString()}</strong>{" "}
                   input tokens. This is a ceiling: it assumes every book fills

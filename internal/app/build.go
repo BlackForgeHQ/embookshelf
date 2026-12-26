@@ -280,6 +280,7 @@ type services struct {
 	notifier             *service.Notifier
 	reset                *service.PasswordResetService
 	guideRunner          *service.GuideRunner
+	bookText             *service.BookText
 	audiobook            *service.AudiobookService
 	emailTpl             *email.Templates
 }
@@ -412,13 +413,13 @@ func buildServices(ctx context.Context, w wiring, r repos) (services, error) {
 		AppSettings: r.appSettings,
 	})
 
-	// Reading guide bulk runs dispatch one job per book. Text cap comes
-	// from the settings row at start time via the job; the runner only
-	// needs it to size the estimate. Same absent-row reasoning as
-	// forward-auth above: unseeded reads back as the seeded default.
-	guideCfg, err := r.appSettings.GetReadingGuide(ctx)
-	if err != nil {
-		slog.Warn("read reading guide settings", "err", err)
+	// The MCP server reads books through this and a guide run is sized by
+	// it, paired as the queue pairs the guide job's own, so the three
+	// never disagree about a book's text (ADR-0039 §5). A missing or stale
+	// PDF rendition is requested here exactly as a guide would request it.
+	bookText := &service.BookText{
+		Books:    service.NewLibraryBookOpener(libStore),
+		Markdown: service.NewMarkdownFeed(r.rendition, service.NewBookOps(libStore, r.file), w.enq),
 	}
 
 	// Built before the queue: the workers advance a run through this
@@ -492,7 +493,8 @@ func buildServices(ctx context.Context, w wiring, r repos) (services, error) {
 		apiTokens:     service.NewAPITokenService(r.apiToken, r.user, mcpSwitch),
 		notifier:      notifier,
 		reset:         service.NewPasswordResetService(r.user, r.reset, r.session, notifier),
-		guideRunner:   service.NewGuideRunner(r.guide, w.enq, guideCfg.TextCap),
+		guideRunner:   service.NewGuideRunner(r.guide, w.enq, r.appSettings, bookText),
+		bookText:      bookText,
 		audiobook:     service.NewAudiobookService(audiobookDeps),
 		emailTpl:      emailTpl,
 	}, nil
@@ -619,15 +621,8 @@ func buildHTTP(w wiring, r repos, s services, q queue.Client, version, commit st
 			Search:      s.search,
 			Annotations: s.annotation,
 			Guides:      r.guide,
-			// The same text source reading guides read through, so the
-			// model and a guide never disagree about a book's text
-			// (ADR-0039 §5). A missing or stale PDF rendition is
-			// requested here exactly as a guide would request it.
-			Text: &service.BookText{
-				Books:    service.NewLibraryBookOpener(s.libStore),
-				Markdown: service.NewMarkdownFeed(r.rendition, service.NewBookOps(s.libStore, r.file), w.enq),
-			},
-			Version: version,
+			Text:        s.bookText,
+			Version:     version,
 		}))),
 		handler.Options{
 			LibStore:      s.libStore,

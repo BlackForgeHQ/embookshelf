@@ -257,6 +257,18 @@ func TestBookReadingGuideRepo_ListGuideCandidates(t *testing.T) {
 		t.Fatalf("SaveEdit: %v", err)
 	}
 
+	// A rendition counts once it is ready, not while it is converting.
+	renditions := repo.NewBookMarkdownRenditionRepo(d)
+	for _, id := range []string{none, generated} {
+		if err := renditions.Start(ctx, id); err != nil {
+			t.Fatalf("Start rendition: %v", err)
+		}
+	}
+	if _, err := d.SQL.ExecContext(ctx,
+		`UPDATE book_markdown_renditions SET state = 'ready' WHERE book_id = $1`, generated); err != nil {
+		t.Fatalf("ready rendition: %v", err)
+	}
+
 	cands, err := guides.ListGuideCandidates(ctx)
 	if err != nil {
 		t.Fatalf("ListGuideCandidates: %v", err)
@@ -264,6 +276,9 @@ func TestBookReadingGuideRepo_ListGuideCandidates(t *testing.T) {
 	got := map[string]bool{}
 	for _, c := range cands {
 		got[c.BookID] = true
+		if c.Converted != (c.BookID == generated) {
+			t.Errorf("Converted for %s = %v", c.BookID, c.Converted)
+		}
 		if c.Format != "EPUB" {
 			t.Errorf("format for %s = %q, want it carried for the estimate", c.BookID, c.Format)
 		}

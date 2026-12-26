@@ -51,6 +51,8 @@ func textRefusal(b model.Book, err error) (pending bool, _ error) {
 		return false, failf(fmt.Sprintf("no readable text for %s books", b.Format))
 	case errors.Is(err, fileproc.ErrNoReadableText):
 		return false, failf("this book has no readable text (it may be images only)")
+	case errors.Is(err, service.ErrUnreadableBook):
+		return false, failf("could not read this book: its file looks damaged")
 	}
 	return false, err
 }

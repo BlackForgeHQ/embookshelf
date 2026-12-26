@@ -183,28 +183,36 @@ func TestGuideUsesMetadataForFormatsWithoutText(t *testing.T) {
 // still gets a guide, marked so the reader knows it was written without
 // the book (ADR-0024 §2).
 func TestGuideFallsBackWhenEPUBHasNoText(t *testing.T) {
-	empty := epubWithText(t, "")
-	h := newGuideHarness(t, empty)
+	for name, src := range map[string]storage.Source{
+		"picture book":   epubWithText(t, ""),
+		"broken archive": memSrc{Reader: bytes.NewReader([]byte("not a zip")), size: 9},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newGuideHarness(t, src)
 
-	got, err := h.svc.Generate(context.Background(), epubBook())
-	if err != nil {
-		t.Fatalf("Generate: %v", err)
-	}
-	if got.SourceKind != model.GuideSourceMetadata {
-		t.Fatalf("SourceKind = %q, want metadata after an unreadable EPUB", got.SourceKind)
+			got, err := h.svc.Generate(context.Background(), epubBook())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			if got.SourceKind != model.GuideSourceMetadata {
+				t.Fatalf("SourceKind = %q, want metadata after an unreadable EPUB", got.SourceKind)
+			}
+		})
 	}
 }
 
-func TestGuideFallsBackWhenOpenFails(t *testing.T) {
+// A guide run replaces machine-written guides, so one that met a storage
+// outage by falling back to metadata would pay to replace good guides
+// with worse ones. The error goes to the job, which retries.
+func TestGuideFailsWhenStorageDoes(t *testing.T) {
 	h := newGuideHarness(t, nil)
 	h.opener.err = errors.New("storage down")
 
-	got, err := h.svc.Generate(context.Background(), epubBook())
-	if err != nil {
-		t.Fatalf("Generate = %v, want a metadata guide rather than a failure", err)
+	if _, err := h.svc.Generate(context.Background(), epubBook()); !errors.Is(err, h.opener.err) {
+		t.Fatalf("Generate = %v, want the storage error", err)
 	}
-	if got.SourceKind != model.GuideSourceMetadata {
-		t.Errorf("SourceKind = %q, want metadata", got.SourceKind)
+	if h.llm.prompt() != "" || len(h.store.saved) != 0 {
+		t.Fatal("asked the model, or saved a guide, without the book")
 	}
 }
 

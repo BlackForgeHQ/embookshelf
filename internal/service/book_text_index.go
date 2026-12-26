@@ -12,6 +12,7 @@ import (
 
 	"github.com/blackforge/embookshelf/internal/fileproc"
 	"github.com/blackforge/embookshelf/internal/model"
+	"github.com/blackforge/embookshelf/internal/storage"
 )
 
 // maxWholeBookBytes bounds the reads that need the whole book at once —
@@ -40,15 +41,13 @@ type BookOutlineEntry struct {
 // (fileproc.ExtractEPUBOutline). Convertible: the Markdown rendition's ATX
 // headings. Same errors as Read.
 func (t *BookText) Outline(ctx context.Context, book model.Book) ([]BookOutlineEntry, error) {
-	switch {
-	case strings.EqualFold(book.Format, "EPUB"):
-		src, err := t.Books.Open(ctx, book)
-		if err != nil {
-			return nil, fmt.Errorf("open book: %w", err)
-		}
-		defer func() { _ = src.Close() }()
-		entries, err := fileproc.ExtractEPUBOutline(ctx, src)
-		if err != nil {
+	switch t.TextPath(book.Format) {
+	case TextInFile:
+		var entries []fileproc.OutlineEntry
+		if err := t.readFile(ctx, book, func(src storage.Source) (err error) {
+			entries, err = fileproc.ExtractEPUBOutline(ctx, src)
+			return err
+		}); err != nil {
 			return nil, err
 		}
 		out := make([]BookOutlineEntry, 0, len(entries))
@@ -57,7 +56,7 @@ func (t *BookText) Outline(ctx context.Context, book model.Book) ([]BookOutlineE
 		}
 		return out, nil
 
-	case t.Markdown != nil && model.Convertible(book.Format):
+	case TextConverted:
 		text, err := t.Markdown.Text(ctx, book, maxWholeBookBytes)
 		if err != nil {
 			return nil, err

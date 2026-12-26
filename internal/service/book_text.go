@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/blackforge/embookshelf/internal/fileproc"
 	"github.com/blackforge/embookshelf/internal/model"
+	"github.com/blackforge/embookshelf/internal/storage"
 )
 
 // ErrNoBookText is the refusal for a format with no text path: comics
@@ -19,6 +21,25 @@ import (
 // than attempted-and-failed — opening the bytes to rediscover that would
 // cost a full download per book on an S3-backed library.
 var ErrNoBookText = errors.New("no readable text for this format")
+
+// ErrUnreadableBook marks a book whose bytes arrived and gave no text: a
+// damaged archive, or a picture book (which also matches
+// fileproc.ErrNoReadableText). It is a fact about the book. Storage that
+// did not deliver the bytes is never this — that error comes back as it
+// was, because the next attempt may well succeed.
+var ErrUnreadableBook = errors.New("the book's file gives no readable text")
+
+// TextPath is where a format's text comes from.
+type TextPath int
+
+const (
+	// NoText: Read answers ErrNoBookText.
+	NoText TextPath = iota
+	// TextInFile: the book's own file.
+	TextInFile
+	// TextConverted: its Markdown rendition (ADR-0033).
+	TextConverted
+)
 
 // BookText reads a book's prose: an EPUB from its own spine, a
 // Convertible format (PDF) from its Markdown rendition (ADR-0033). The one
@@ -35,12 +56,27 @@ type BookText struct {
 	Markdown *MarkdownFeed
 }
 
+// TextPath says where a format's text comes from, without opening a book.
+// Read and Outline route by it, so a caller that only needs to know
+// whether there is text cannot reach a different answer than reading
+// would.
+func (t *BookText) TextPath(format string) TextPath {
+	switch {
+	case strings.EqualFold(format, "EPUB"):
+		return TextInFile
+	case t.Markdown != nil && model.Convertible(format):
+		return TextConverted
+	}
+	return NoText
+}
+
 // Read returns up to limit bytes of the book's text from the start, cut
 // on a UTF-8 boundary, and whether more text follows.
 //
 // Errors:
 //   - ErrNoBookText for a format with no text path;
-//   - fileproc.ErrNoReadableText for an EPUB whose spine yields nothing;
+//   - ErrUnreadableBook for an EPUB that is damaged or has no prose, the
+//     second also matching fileproc.ErrNoReadableText;
 //   - ErrRenditionPending while a Markdown rendition is converting —
 //     including one this call just requested, which is the feed's
 //     loud-failure rule (ADR-0033 §5);
@@ -54,15 +90,16 @@ func (t *BookText) Read(ctx context.Context, book model.Book, limit int64) (stri
 	// tell "exactly this long" from "longer".
 	probe := limit + 1
 
-	switch {
-	case strings.EqualFold(book.Format, "EPUB"):
-		src, err := t.Books.Open(ctx, book)
-		if err != nil {
-			return "", false, fmt.Errorf("open book: %w", err)
-		}
-		defer func() { _ = src.Close() }()
-		text, truncated, err := fileproc.ExtractEPUBText(ctx, src, probe)
-		if err != nil {
+	switch t.TextPath(book.Format) {
+	case TextInFile:
+		var (
+			text      string
+			truncated bool
+		)
+		if err := t.readFile(ctx, book, func(src storage.Source) (err error) {
+			text, truncated, err = fileproc.ExtractEPUBText(ctx, src, probe)
+			return err
+		}); err != nil {
 			return "", false, err
 		}
 		// Length alone cannot say "more": the extractor trims, so a cut
@@ -71,7 +108,7 @@ func (t *BookText) Read(ctx context.Context, book model.Book, limit int64) (stri
 		page, cut := capUTF8(text, limit)
 		return page, cut || truncated, nil
 
-	case t.Markdown != nil && model.Convertible(book.Format):
+	case TextConverted:
 		text, err := t.Markdown.Text(ctx, book, probe)
 		if err != nil {
 			return "", false, err
@@ -80,6 +117,44 @@ func (t *BookText) Read(ctx context.Context, book model.Book, limit int64) (stri
 		return page, more, nil
 	}
 	return "", false, ErrNoBookText
+}
+
+// readFile runs read over the book's own bytes and sorts its failures:
+// ErrUnreadableBook when the bytes arrived and were no good, the storage
+// error itself when they did not.
+func (t *BookText) readFile(ctx context.Context, book model.Book, read func(storage.Source) error) error {
+	src, err := t.Books.Open(ctx, book)
+	if err != nil {
+		return fmt.Errorf("open book: %w", err)
+	}
+	defer func() { _ = src.Close() }()
+
+	watched := &watchedSource{Source: src}
+	err = read(watched)
+	switch {
+	case watched.failed != nil:
+		// Asked before err: the extractor skips a chapter it cannot read,
+		// so an outage halfway through reports a short book, or one with
+		// no text, rather than a failure.
+		return fmt.Errorf("read book: %w", watched.failed)
+	case err == nil, ctx.Err() != nil:
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUnreadableBook, err)
+}
+
+// watchedSource remembers the last read its Source failed to serve.
+type watchedSource struct {
+	storage.Source
+	failed error
+}
+
+func (s *watchedSource) ReadAt(p []byte, off int64) (int, error) {
+	n, err := s.Source.ReadAt(p, off)
+	if err != nil && !errors.Is(err, io.EOF) {
+		s.failed = err
+	}
+	return n, err
 }
 
 // BookTextPage is one window of a book's text.

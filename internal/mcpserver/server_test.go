@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -465,6 +466,7 @@ func TestGetBookTextOutcomes(t *testing.T) {
 		{"failed rendition is verbatim", &service.RenditionFailedError{Msg: "converter extension is not configured"}, false, "could not read this book: converter extension is not configured"},
 		{"textless format", service.ErrNoBookText, false, "no readable text for EPUB books"},
 		{"image-only epub", fileproc.ErrNoReadableText, false, "this book has no readable text (it may be images only)"},
+		{"damaged file", fmt.Errorf("%w: zip: not a valid zip file", service.ErrUnreadableBook), false, "could not read this book: its file looks damaged"},
 		{"storage failure", errors.New("s3: access denied"), false, "internal error"},
 	}
 	for _, tc := range cases {

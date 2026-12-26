@@ -104,12 +104,15 @@ func (r *BookReadingGuideRepo) GetByBookID(ctx context.Context, bookID string) (
 	return g, nil
 }
 
-// GuideCandidate is a book a Guide run would process. Format comes along
-// because the run's pre-flight estimate is computed from it: only EPUB
-// sends book text, so only EPUB carries the per-book text cap.
+// GuideCandidate is a book a Guide run would process. Format and
+// Converted come along because the run's pre-flight estimate is computed
+// from them, without opening a book.
 type GuideCandidate struct {
 	BookID string
 	Format string
+	// Converted reports a ready Markdown rendition: the book can be read
+	// even if the converter is switched off.
+	Converted bool
 }
 
 // ListGuideCandidates returns the books a bulk Guide run should process:
@@ -118,9 +121,10 @@ type GuideCandidate struct {
 // not erase work someone did by hand.
 func (r *BookReadingGuideRepo) ListGuideCandidates(ctx context.Context) ([]GuideCandidate, error) {
 	const q = `
-		SELECT b.id, b.format
+		SELECT b.id, b.format, COALESCE(m.state = 'ready', false)
 		FROM books b
 		LEFT JOIN book_reading_guides g ON g.book_id = b.id
+		LEFT JOIN book_markdown_renditions m ON m.book_id = b.id
 		WHERE b.deleted_at IS NULL
 		  AND (g.book_id IS NULL OR g.edited_by_user = false)
 		ORDER BY b.created_at
@@ -131,7 +135,7 @@ func (r *BookReadingGuideRepo) ListGuideCandidates(ctx context.Context) ([]Guide
 	}
 	return collect(rows, nil, func(s scanner) (GuideCandidate, error) {
 		var c GuideCandidate
-		err := s.Scan(&c.BookID, &c.Format)
+		err := s.Scan(&c.BookID, &c.Format, &c.Converted)
 		return c, err
 	})
 }

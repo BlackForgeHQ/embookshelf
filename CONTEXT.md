@@ -687,7 +687,11 @@ A short LLM-written orientation for one book: what it is about, who it suits, wh
 
 ### Source kind
 
-What a given Reading guide was built from: `full_text` or `metadata`. EPUB yields full text; PDF, CBZ and audio have none and get a metadata-only guide. Stored beside the text and shown in the UI, because a metadata-only guide for an obscure book is substantially the model filling in gaps.
+What a given Reading guide was built from: `full_text` or `metadata`. It follows the book's [[Text path]]: an EPUB and a converted PDF yield full text; comics and audio have none and get a metadata-only guide, as does an EPUB whose file is damaged or holds no prose. Text that exists and did not arrive (storage down, a rendition still converting) is an error the job retries, never a `metadata` guide. Stored beside the text and shown in the UI, because a metadata-only guide for an obscure book is substantially the model filling in gaps.
+
+### Text path
+
+`BookText.TextPath(format)` (`service/book_text.go`); where a format's text comes from: the book's own file (EPUB), its Markdown rendition (PDF, with a converter wired), or nowhere. `Read` and `Outline` route by it, and the [[Guide run]] estimate asks it without opening a book, so the three cannot disagree. `ErrUnreadableBook` is the other half of the interface: the bytes arrived and gave no text. A storage failure is never that, even one that cuts in halfway through the archive.
 
 ### Guide generator
 
@@ -697,7 +701,7 @@ The service that assembles the input, calls the model, and records the result. I
 
 ### Guide run
 
-An admin-triggered bulk generation across the library. Shows an estimated volume before starting — cost is always the result of an explicit action, and nothing generates on approve. Skips guides marked `edited_by_user` so a run cannot erase hand-written text; the per-book button always overwrites, because there the intent is visible.
+An admin-triggered bulk generation across the library. Shows an estimated volume before starting, sized by the current text cap and each book's [[Text path]], and says how many books will get no guide because the converter is not configured — cost is always the result of an explicit action, and nothing generates on approve. Skips guides marked `edited_by_user` so a run cannot erase hand-written text; the per-book button always overwrites, because there the intent is visible.
 
 ---
 
@@ -715,7 +719,7 @@ The hazard worth knowing: several call sites still branch on `book.format`, and 
 
 The set `{epub}`; the formats audiobook generation accepts. EPUB is the only format with a text extractor — there is no PDF library in `go.mod`, CBZ is images, and the MOBI/AZW3/FB2 processors read metadata and a cover but no text. Gated at three points like its namesake: the UI button, the handler (415 `FORMAT_NOT_NARRATABLE`), and the queue worker.
 
-**Distinct** from [[Eligible format]] (`{epub, pdf}`, Send-to-Kindle). Different set, different filter — do not reuse the term. Also distinct from ADR-0024's Source kind: a guide degrades to `metadata` for a PDF, whereas narration has no degraded mode, since nobody wants a narrated blurb.
+**Distinct** from [[Eligible format]] (`{epub, pdf}`, Send-to-Kindle). Different set, different filter — do not reuse the term. Also distinct from ADR-0024's Source kind: a guide degrades to `metadata` for a comic, whereas narration has no degraded mode, since nobody wants a narrated blurb.
 
 ### TTS engine
 
