@@ -1,4 +1,4 @@
-import { api } from "./client"
+import { api, noteStatus } from "./client"
 import { collectionChanged } from "./facts"
 import { defineMutation } from "./mutation"
 import { defineQuery } from "./query"
@@ -293,6 +293,7 @@ export function uploadBookDrop(
 
     xhr.onerror = () => reject({ status: 0, message: "network error" })
     xhr.onload = () => {
+      noteStatus(xhr.status)
       const body = xhr.response as {
         results?: Array<BookDropUploadResult>
         error?: string
@@ -336,6 +337,7 @@ export async function putBookDropCover(id: string, blob: Blob): Promise<void> {
     headers: { "content-type": blob.type || "image/jpeg" },
     credentials: "include",
   })
+  noteStatus(res.status)
   if (res.status === 409) return
   if (!res.ok) {
     throw new Error(`putBookDropCover ${res.status}`)

@@ -19,8 +19,8 @@ type changePasswordReq struct {
 }
 
 // AccountChangePassword replaces the signed-in user's password after
-// verifying the current one. Returns 204 on success; 401 for a bad current
-// password, 400 for policy violations (short password, empty next).
+// verifying the current one. Returns 204 on success; 403 for a bad current
+// password (401 is what a client that is not signed in gets), 400 for policy violations (short password, empty next).
 func (h *Handler) AccountChangePassword(c *gin.Context) {
 	u := auth.UserFromContext(c.Request.Context())
 	if u == nil {
@@ -40,7 +40,7 @@ func (h *Handler) AccountChangePassword(c *gin.Context) {
 	case err == nil:
 		c.Status(http.StatusNoContent)
 	case errors.Is(err, service.ErrInvalidCredentials):
-		writeError(c, http.StatusUnauthorized, "current password is incorrect")
+		writeError(c, http.StatusForbidden, "current password is incorrect")
 	case errors.Is(err, auth.ErrWeakPassword):
 		writeError(c, http.StatusBadRequest, auth.ErrWeakPassword.Error())
 	default:

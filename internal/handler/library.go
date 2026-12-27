@@ -309,6 +309,10 @@ type bookPatch struct {
 type progressPayload struct {
 	Progress  float64 `json:"progress"`
 	ResumeCfi string  `json:"resumeCfi,omitempty"`
+	// AgeSeconds is set on a position that is being sent again: how long ago
+	// the reader was there. An age and not a time, because a browser's clock
+	// may disagree with ours.
+	AgeSeconds float64 `json:"ageSeconds,omitempty"`
 }
 
 // BookPatch applies partial metadata updates and returns the fresh detail
@@ -336,7 +340,8 @@ func (h *Handler) BookProgressUpdate(c *gin.Context, s bookScope) {
 		return
 	}
 	percent := int(payload.Progress * 100.0)
-	if err := h.progress.Set(c.Request.Context(), userID, id, percent, payload.ResumeCfi); err != nil {
+	age := time.Duration(payload.AgeSeconds * float64(time.Second))
+	if err := h.progress.Set(c.Request.Context(), userID, id, percent, payload.ResumeCfi, age); err != nil {
 		writeServerError(c, "progress update", err)
 		return
 	}

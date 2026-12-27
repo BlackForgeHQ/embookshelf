@@ -1,5 +1,6 @@
 import type { ReactNode } from "react"
 
+import { SignedIn } from "@/components/SignedIn"
 import { placeholderParams } from "@/lib/routes"
 
 // Prerenders /read/_ as the one shell every book id resolves to. See
@@ -7,5 +8,5 @@ import { placeholderParams } from "@/lib/routes"
 export const generateStaticParams = placeholderParams
 
 export default function ReaderLayout({ children }: { children: ReactNode }) {
-  return children
+  return <SignedIn>{children}</SignedIn>
 }

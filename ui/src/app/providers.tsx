@@ -1,9 +1,11 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 
+import { meQueryKey } from "@/api/auth"
+import { onSignedOut } from "@/api/client"
 import { Toaster } from "@/components/ui/sonner"
 import { setupTelemetry } from "@/telemetry"
 
@@ -21,6 +23,12 @@ export function Providers({ children }: { children: ReactNode }) {
           queries: { staleTime: 30_000, refetchOnWindowFocus: false },
         },
       })
+  )
+  // A session can end under any request, not only the one that asks who is
+  // signed in. The gate in <SignedIn> watches this key and takes it from here.
+  useEffect(
+    () => onSignedOut(() => queryClient.setQueryData(meQueryKey, null)),
+    [queryClient]
   )
   return (
     <QueryClientProvider client={queryClient}>

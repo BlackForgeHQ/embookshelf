@@ -775,6 +775,8 @@ The saved position stands until the renderer reports, and the last known progres
 
 A sitting begins once the server has said where the book was left, since the cached answer may be from before it was read on another device. `start` is that place, fixed until the reader closes: the renderer opens at it, and reloading the book changes nothing on screen. Every write also moves the app's cached copy of the book, and once the server has it, the lists, shelves and stats that show progress reload.
 
+A write the server did not take, because the session had ended or the server was out of reach, becomes a **held position** (`ui/src/lib/heldPositions.ts`): kept in the browser under that user and book, and sent again before anything opens the next time they are signed in. It goes with its age, and the server keeps whichever position is later.
+
 **Distinct** from a shared shell, which ADR-0029 rejects: the session knows no format, no imperative handle and no layout. **Distinct** from `reading_sessions`, the time-spent rows behind the reading stats.
 
 ### Narratable format

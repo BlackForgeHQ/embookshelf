@@ -5,6 +5,7 @@ package repo_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/blackforge/embookshelf/internal/db"
 	"github.com/blackforge/embookshelf/internal/model"
@@ -46,11 +47,11 @@ func TestSetKeepsTheTextAndAudioPositionsApart(t *testing.T) {
 	progress := repo.NewProgressRepo(d)
 
 	// Read to 40%.
-	if err := progress.Set(ctx, userID, bookID, 40, "epubcfi(/6/14!/4/2)"); err != nil {
+	if err := progress.Set(ctx, userID, bookID, 40, "epubcfi(/6/14!/4/2)", 0); err != nil {
 		t.Fatalf("Set text: %v", err)
 	}
 	// Listen for a minute.
-	if err := progress.Set(ctx, userID, bookID, 3, "time:60.00"); err != nil {
+	if err := progress.Set(ctx, userID, bookID, 3, "time:60.00", 0); err != nil {
 		t.Fatalf("Set audio: %v", err)
 	}
 
@@ -74,7 +75,7 @@ func TestSetTreatsAPageLocatorAsATextPosition(t *testing.T) {
 	userID, bookID := progressFixture(t, d)
 	progress := repo.NewProgressRepo(d)
 
-	if err := progress.Set(ctx, userID, bookID, 10, "page:12"); err != nil {
+	if err := progress.Set(ctx, userID, bookID, 10, "page:12", 0); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 
@@ -99,10 +100,10 @@ func TestSetWithNoLocatorLeavesBothPositions(t *testing.T) {
 	userID, bookID := progressFixture(t, d)
 	progress := repo.NewProgressRepo(d)
 
-	if err := progress.Set(ctx, userID, bookID, 40, "epubcfi(/6/14!/4/2)"); err != nil {
+	if err := progress.Set(ctx, userID, bookID, 40, "epubcfi(/6/14!/4/2)", 0); err != nil {
 		t.Fatalf("Set text: %v", err)
 	}
-	if err := progress.Set(ctx, userID, bookID, 55, ""); err != nil {
+	if err := progress.Set(ctx, userID, bookID, 55, "", 0); err != nil {
 		t.Fatalf("Set bare: %v", err)
 	}
 
@@ -112,5 +113,34 @@ func TestSetWithNoLocatorLeavesBothPositions(t *testing.T) {
 	}
 	if text != "epubcfi(/6/14!/4/2)" {
 		t.Errorf("text position = %q, want it intact after a percent-only update", text)
+	}
+}
+
+// A position the server missed is sent again later. It must not take the
+// reader back from where they have got to since, on this device or another.
+func TestSetDropsALatePositionTheBookHasMovedPast(t *testing.T) {
+	d := repotest.New(t)
+	ctx := context.Background()
+	userID, bookID := progressFixture(t, d)
+	progress := repo.NewProgressRepo(d)
+
+	for _, step := range []struct {
+		percent int
+		locator string
+		age     time.Duration
+		want    string
+	}{
+		{10, "page:10", 2 * time.Hour, "page:10"},
+		{30, "page:30", time.Hour, "page:30"},
+		{20, "page:20", 90 * time.Minute, "page:30"},
+		{40, "page:40", 0, "page:40"},
+		{35, "page:35", time.Minute, "page:40"},
+	} {
+		if err := progress.Set(ctx, userID, bookID, step.percent, step.locator, step.age); err != nil {
+			t.Fatalf("Set %s: %v", step.locator, err)
+		}
+		if text, _, err := progress.Resume(ctx, userID, bookID); err != nil || text != step.want {
+			t.Errorf("after %s from %v ago the book is at %q (%v), want %q", step.locator, step.age, text, err, step.want)
+		}
 	}
 }

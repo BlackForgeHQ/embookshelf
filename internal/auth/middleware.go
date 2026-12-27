@@ -209,12 +209,17 @@ func newOriginMatcher(trustedOrigins []string) func(origin, host string) string 
 	}
 }
 
+// sessionCookieAge is as good as forever. The session's own row says when it
+// ends, and moves that with every use; a cookie that kept a clock of its own
+// signed people out a week after they signed in, however much they used it.
+const sessionCookieAge = 365 * 24 * time.Hour
+
 // SetSessionCookie writes the session cookie with httponly + samesite=Lax.
 // The `secure` flag should be true whenever the app is served over HTTPS; in
 // local dev over plain HTTP we leave it off so the cookie is actually set.
-func SetSessionCookie(c *gin.Context, sessionID string, ttl time.Duration, secure bool) {
+func SetSessionCookie(c *gin.Context, sessionID string, secure bool) {
 	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(SessionCookieName, sessionID, int(ttl.Seconds()), "/", "", secure, true)
+	c.SetCookie(SessionCookieName, sessionID, int(sessionCookieAge.Seconds()), "/", "", secure, true)
 }
 
 // ClearSessionCookie removes the session cookie.

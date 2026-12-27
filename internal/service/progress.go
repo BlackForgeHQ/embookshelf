@@ -33,16 +33,20 @@ func NewProgressService(r *repo.ProgressRepo, s *repo.ReadingSessionRepo) *Progr
 // preserve any existing CFI on the row. Best-effort session tick runs
 // after the progress write — the reader UX is the priority, so a broken
 // session insert logs a warning and returns success.
-func (s *ProgressService) Set(ctx context.Context, userID, bookID string, percent int, cfi string) error {
+//
+// age is how long ago the reader was there, zero for now. A late position is
+// kept only if the book has none since, and is no sign of reading now, so it
+// ticks no session.
+func (s *ProgressService) Set(ctx context.Context, userID, bookID string, percent int, cfi string, age time.Duration) error {
 	if percent < 0 {
 		percent = 0
 	} else if percent > 100 {
 		percent = 100
 	}
-	if err := s.repo.Set(ctx, userID, bookID, percent, cfi); err != nil {
+	if err := s.repo.Set(ctx, userID, bookID, percent, cfi, age); err != nil {
 		return err
 	}
-	if s.sessions != nil {
+	if s.sessions != nil && age <= 0 {
 		if err := s.sessions.RecordTick(ctx, userID, bookID, percent, SessionMergeWindow); err != nil {
 			slog.Warn("reading session record tick", "err", err, "userID", userID, "bookID", bookID)
 		}

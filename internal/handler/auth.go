@@ -95,7 +95,7 @@ func (h *Handler) Login(c *gin.Context) {
 		}
 		return
 	}
-	auth.SetSessionCookie(c, sess.ID, service.SessionTTL, h.Secure())
+	auth.SetSessionCookie(c, sess.ID, h.Secure())
 	c.JSON(http.StatusOK, gin.H{"user": toUserDTO(u)})
 }
 
@@ -162,7 +162,7 @@ func (h *Handler) Signup(c *gin.Context) {
 		}
 		return
 	}
-	auth.SetSessionCookie(c, sess.ID, service.SessionTTL, h.Secure())
+	auth.SetSessionCookie(c, sess.ID, h.Secure())
 	c.JSON(http.StatusCreated, gin.H{"user": toUserDTO(u)})
 }
 

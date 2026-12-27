@@ -14,7 +14,7 @@ import (
 	"github.com/blackforge/embookshelf/internal/sse"
 )
 
-// SessionTTL is how long a freshly-issued session remains valid.
+// SessionTTL is how long a session lasts without being used.
 const SessionTTL = 7 * 24 * time.Hour
 
 // ErrInvalidCredentials is the sentinel returned by Login when email or
@@ -91,11 +91,11 @@ func (s *AuthService) Verify(ctx context.Context, email, password string) (model
 	return u, nil
 }
 
-// UserBySession validates the session and returns the associated user. It
-// also slides the session forward (last_used_at = now()). A session whose user
+// UserBySession validates the session, slides it forward and returns the
+// associated user. A session whose user
 // is no longer active is gone, whenever it was issued: repo.ErrNotFound.
 func (s *AuthService) UserBySession(ctx context.Context, sessionID string) (model.User, error) {
-	_, u, err := s.sessions.GetActive(ctx, sessionID)
+	_, u, err := s.sessions.GetActive(ctx, sessionID, SessionTTL)
 	if err != nil {
 		return model.User{}, err
 	}

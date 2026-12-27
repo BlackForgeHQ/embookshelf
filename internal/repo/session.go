@@ -52,9 +52,16 @@ var (
 		VALUES ($1, now() + $2::interval, $3)
 		RETURNING ` + sessionReturning
 
+	// The expiry moves only once it has a day to gain: expires_at is
+	// indexed, and moving it on every request would cost an index write
+	// each time.
 	sessionSlideQ = `
 		UPDATE sessions
-		SET last_used_at = now()
+		SET last_used_at = now(),
+		    expires_at = CASE
+		      WHEN expires_at < now() + $2::interval - interval '1 day'
+		      THEN now() + $2::interval
+		      ELSE expires_at END
 		WHERE id = $1 AND expires_at > now()
 		RETURNING ` + sessionReturning
 )
@@ -69,10 +76,10 @@ func (r *SessionRepo) Create(ctx context.Context, userID, userAgent string, ttl 
 }
 
 // GetActive returns the session and its user when the session id is valid and
-// not expired, and updates last_used_at to slide the session forward. Expired
-// or missing rows return ErrNotFound.
-func (r *SessionRepo) GetActive(ctx context.Context, id string) (model.Session, model.User, error) {
-	row := r.db.SQL.QueryRowContext(ctx, sessionSlideQ, id)
+// not expired, and slides it forward: used today, it lasts ttl from today.
+// Expired or missing rows return ErrNotFound.
+func (r *SessionRepo) GetActive(ctx context.Context, id string, ttl time.Duration) (model.Session, model.User, error) {
+	row := r.db.SQL.QueryRowContext(ctx, sessionSlideQ, id, ttl.String())
 	s, err := scanSession(row)
 	if err != nil {
 		if dberr.IsNotFound(err) {
@@ -88,17 +95,6 @@ func (r *SessionRepo) GetActive(ctx context.Context, id string) (model.Session, 
 		return s, u, err
 	}
 	return s, u, nil
-}
-
-// Extend pushes the session's expires_at forward.
-func (r *SessionRepo) Extend(ctx context.Context, id string, ttl time.Duration) error {
-	const q = `
-		UPDATE sessions
-		SET expires_at = now() + $2::interval
-		WHERE id = $1
-	`
-	_, err := r.db.SQL.ExecContext(ctx, q, id, ttl.String())
-	return err
 }
 
 // Delete removes a single session (used by logout).

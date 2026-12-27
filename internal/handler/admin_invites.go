@@ -192,6 +192,6 @@ func (h *Handler) InviteAccept(c *gin.Context) {
 		writeServerError(c, "invite issue session", err)
 		return
 	}
-	auth.SetSessionCookie(c, sess.ID, service.SessionTTL, h.Secure())
+	auth.SetSessionCookie(c, sess.ID, h.Secure())
 	c.JSON(http.StatusOK, gin.H{"user": toUserDTO(user)})
 }
