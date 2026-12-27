@@ -19,7 +19,6 @@ import {
   deleteBook,
   patchBook,
   sendBookToKindle,
-  shelvesQueryKey,
 } from "@/api/books"
 import { appConfigQuery } from "@/api/settings"
 import type { Viewer } from "@/lib/affordance"
@@ -88,7 +87,6 @@ export default function BookDetail() {
     reportErrors: "inline",
     onSuccess: () => {
       queryClient.removeQueries({ queryKey: bookQueryKey(id) })
-      queryClient.invalidateQueries({ queryKey: shelvesQueryKey })
       router.push(paths.library())
     },
   })

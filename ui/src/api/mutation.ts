@@ -8,8 +8,9 @@ import type { ApiError } from "./client"
 // invalidates. Co-locating the two means callers don't have to remember
 // which caches go stale when X mutates — the api module is the single
 // source of truth. `invalidates` may be a static list or a closure when
-// the keys depend on input or response (e.g. shelf rename invalidating
-// books-on-that-shelf). See ADR-0017 for the realtime gap this fills.
+// the keys depend on input or response. A mutation that touches books,
+// libraries, shelves or a narration names what happened and lets `facts.ts`
+// say which reads show it. See ADR-0017 for the realtime gap this fills.
 export type Invalidates<TVars, TResult> =
   | ReadonlyArray<QueryKey>
   | ((vars: TVars, result: TResult) => ReadonlyArray<QueryKey>)

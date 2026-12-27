@@ -3,13 +3,8 @@ import { useQueryClient } from "@tanstack/react-query"
 
 import type { BookDetail } from "@/api/books"
 import type { Locator } from "@/lib/locator"
-import {
-  bookQueryKey,
-  booksQueryKey,
-  shelvesQueryKey,
-  updateProgress,
-} from "@/api/books"
-import { statsQueryKey } from "@/api/stats"
+import { bookQueryKey, updateProgress } from "@/api/books"
+import { bookChanged } from "@/api/facts"
 import { encodeLocator } from "@/lib/locator"
 import { renditionForLocator, resumeFieldFor } from "@/lib/resume"
 import { paths } from "@/lib/routes"
@@ -180,15 +175,13 @@ export function useReadingSession<TAt extends Locator>({
         }
     )
     void updateProgress(id, progress, token).then(() => {
-      // Everything else that shows how far a book is read. The book itself
-      // too, for a page that reloaded it while the write was on its way;
-      // not while it is being read, or every page turn would fetch it.
-      void queryClient.invalidateQueries({
-        queryKey: bookQueryKey(id),
-        refetchType: mountedRef.current ? "none" : "active",
-      })
-      for (const queryKey of [booksQueryKey(), shelvesQueryKey, statsQueryKey])
-        void queryClient.invalidateQueries({ queryKey })
+      // Everything else that shows how far a book is read, and the book
+      // itself, for a page that reloaded it while the write was on its way.
+      // Only marked while the book is being read, or every page turn would
+      // fetch it.
+      const refetchType = mountedRef.current ? "none" : "active"
+      for (const queryKey of bookChanged(id))
+        void queryClient.invalidateQueries({ queryKey, refetchType })
     })
   }, [cancelCeiling, cancelTimer, queryClient])
 

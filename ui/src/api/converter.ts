@@ -1,4 +1,5 @@
 import { api } from "./client"
+import { guideEstimateQueryKey } from "./guides"
 import { defineMutation } from "./mutation"
 import { defineQuery } from "./query"
 
@@ -81,5 +82,10 @@ export const updateConverterSettings = defineMutation({
       method: "PUT",
       body: JSON.stringify(body),
     }),
-  invalidates: [converterSettingsQueryKey, converterHealthQueryKey],
+  // A guide can be written from a PDF only while there is a converter.
+  invalidates: () => [
+    converterSettingsQueryKey,
+    converterHealthQueryKey,
+    guideEstimateQueryKey,
+  ],
 })

@@ -757,7 +757,9 @@ clicks and, where the browser has the Navigation API, back/forward.
   `annotations`, `enrich`, `settings`, `stats`, `reading`, `realtime`).
   Each declares its endpoints as **specs**, not as loose keys and
   fetchers: `defineMutation` ([`api/mutation.ts`](../ui/src/api/mutation.ts))
-  pairs a call with the keys it invalidates, and `defineQuery`
+  pairs a call with the keys it invalidates (through a fact in
+  [`api/facts.ts`](../ui/src/api/facts.ts) when it touches books,
+  libraries, shelves or a narration), and `defineQuery`
   ([`api/query.ts`](../ui/src/api/query.ts)) pairs a key with its fetcher
   *and its caching policy*. Call sites name a resource —
   `useApiQuery(meQuery)`, `useApiMutation(deleteBook)` — and say only
@@ -992,11 +994,10 @@ separate handshake is needed.
 
 Event → cache-invalidation dispatch is a typed `Record<RealtimeEvent,
 Handler>` map; TypeScript enforces exhaustive coverage, so adding a
-new event name surfaces missing handlers at build time. Today
-`bookdrop.updated` invalidates the bookdrop queue + books list +
-libraries (for book-count updates after approvals), and
-`bookdrop.cleared` re-fetches just the queue after the user empties
-the "Recently processed" section.
+new event name surfaces missing handlers at build time. A handler names
+what happened — books came or went, a shelf changed, a narration landed —
+and [`api/facts.ts`](../ui/src/api/facts.ts) says which reads show it, the
+same as for a mutation.
 
 The native `EventSource` handles reconnection + exponential backoff
 automatically; the hook only wires teardown (`removeEventListener` +

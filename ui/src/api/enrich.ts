@@ -1,5 +1,5 @@
 import { api } from "./client"
-import { bookQueryKey, booksQueryKey } from "./books"
+import { bookChanged } from "./facts"
 import { defineMutation } from "./mutation"
 import type { BookDetail } from "./books"
 
@@ -69,13 +69,13 @@ export const applyCoverFromUrl = defineMutation({
       method: "POST",
       body: JSON.stringify({ url: args.url }),
     }),
-  invalidates: (args) => [bookQueryKey(args.bookId), booksQueryKey()],
+  invalidates: (args) => bookChanged(args.bookId),
 })
 
 export const removeCover = defineMutation({
   fn: (bookId: string): Promise<void> =>
     api<void>(`/api/v1/books/${bookId}/cover`, { method: "DELETE" }),
-  invalidates: (bookId) => [bookQueryKey(bookId), booksQueryKey()],
+  invalidates: (bookId) => bookChanged(bookId),
 })
 
 // StreamEvent frames sent by the SSE-based fetch endpoint. The `done`
@@ -166,7 +166,7 @@ export const applyEnrichmentMatch = defineMutation({
     )
     return book
   },
-  invalidates: (args) => [bookQueryKey(args.bookId), booksQueryKey()],
+  invalidates: (args) => bookChanged(args.bookId),
 })
 
 export type ISBNLookupResult = { provider: string; match: EnrichMatch }

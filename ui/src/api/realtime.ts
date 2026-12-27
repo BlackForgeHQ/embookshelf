@@ -1,10 +1,10 @@
 import { useEffect } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
+import type { QueryKey } from "@tanstack/react-query"
 
-import { bookAudiobookQueryKey } from "./audiobooks"
 import { bookdropQueryKey } from "./bookdrop"
-import { bookQueryKey, booksQueryKey, librariesQueryKey, shelvesQueryKey } from "./books"
+import { collectionChanged, narrationChanged, shelvesChanged } from "./facts"
 import { bookGuideQueryKey } from "./guides"
 import { settingsUsersQueryKey } from "./settings"
 import { paths } from "@/lib/routes"
@@ -78,26 +78,24 @@ export function useRealtime() {
   const router = useAppRouter()
 
   useEffect(() => {
-    // Dispatch table: event name → list of queryKeys to bust. Bookdrop
-    // approvals flip books + libraries book counts, so invalidate the
-    // three caches that consume those lists.
+    const reload = (reads: ReadonlyArray<QueryKey>) => {
+      for (const queryKey of reads)
+        void queryClient.invalidateQueries({ queryKey })
+    }
+
+    // Dispatch table: event name → what happened. Which reads that touches
+    // is `facts.ts`'s to say, the same as for a mutation.
     const handlers: Record<RealtimeEvent, Handler> = {
       "bookdrop.updated": () => {
-        queryClient.invalidateQueries({ queryKey: bookdropQueryKey })
-        queryClient.invalidateQueries({ queryKey: booksQueryKey() })
-        queryClient.invalidateQueries({ queryKey: librariesQueryKey })
-        // A fresh import lands as an unshelved book — bump the count
-        // alongside the books / libraries lists so the sidebar's
-        // Unshelved entry reflects the new arrival without a refresh.
-        queryClient.invalidateQueries({ queryKey: shelvesQueryKey })
+        reload([bookdropQueryKey, ...collectionChanged()])
       },
       // Bulk clear of imported/rejected rows — only the queue list needs
       // to refetch; books/libraries are unaffected by history deletion.
       "bookdrop.cleared": () => {
-        queryClient.invalidateQueries({ queryKey: bookdropQueryKey })
+        reload([bookdropQueryKey])
       },
       "users.updated": () => {
-        queryClient.invalidateQueries({ queryKey: settingsUsersQueryKey })
+        reload([settingsUsersQueryKey])
       },
       // A shared shelf's owner just edited it (membership, name,
       // accent). Refresh the sidebar list and any open books-on-shelf
@@ -105,25 +103,16 @@ export function useRealtime() {
       // (ADR-0017). The single broadcast costs O(1) on the server
       // regardless of viewer count.
       "shelf.public.updated": (raw) => {
-        queryClient.invalidateQueries({ queryKey: shelvesQueryKey })
-        const payload = parseSharedShelfPayload(raw)
-        if (payload) {
-          queryClient.invalidateQueries({
-            queryKey: booksQueryKey({ shelf: payload.slug }),
-          })
-        } else {
-          // Defensive: invalidate every books query when payload is
-          // malformed. Worst case is one extra refetch per viewer.
-          queryClient.invalidateQueries({ queryKey: booksQueryKey() })
-        }
+        // A malformed payload names no shelf, and every listing reloads.
+        reload(shelvesChanged(parseSharedShelfPayload(raw)?.slug))
       },
       // A shared shelf was un-published or deleted. Drop it from the
       // sidebar; if the active route happens to be displaying that
       // shelf, redirect back to /library with a toast so the viewer
       // doesn't sit on a 404 mid-page.
       "shelf.public.removed": (raw) => {
-        queryClient.invalidateQueries({ queryKey: shelvesQueryKey })
         const payload = parseSharedShelfPayload(raw)
+        reload(shelvesChanged(payload?.slug))
         // Read at event time: the viewer may have navigated many times
         // since this listener was attached.
         const { pathname, search } = window.location
@@ -135,11 +124,6 @@ export function useRealtime() {
         ) {
           toast.info("Shared shelf is no longer available.")
           router.push(paths.library())
-        }
-        if (payload) {
-          queryClient.invalidateQueries({
-            queryKey: booksQueryKey({ shelf: payload.slug }),
-          })
         }
       },
       // Send-to-Kindle runs on the queue, so the request returns 202 long
@@ -153,20 +137,19 @@ export function useRealtime() {
         const { error } = parseKindlePayload(raw)
         toast.error(error ? `Send to Kindle failed: ${error}` : "Send to Kindle failed.")
       },
-      // A guide finished generating. Bust the keys the panels actually
-      // read — declared in BOOK_EVENT_KEYS below, not guessed here: the
-      // old handlers invalidated ["book", id] alone, which the guide and
-      // narration panels never read, so the events reached nothing
-      // (#349). No toast, because a bulk run over a thousand books
-      // would otherwise bury the screen.
+      // A guide finished generating. The book's detail doesn't carry it, so
+      // only the guide's own key reloads. No toast, because a bulk run over
+      // a thousand books would otherwise bury the screen.
       "guide.updated": (raw) => {
-        invalidateBookEvent(queryClient, "guide.updated", parseGuidePayload(raw).bookId)
+        const { bookId } = parseGuidePayload(raw)
+        if (bookId) reload([bookGuideQueryKey(bookId)])
       },
       // A narration reached a terminal state. No toast: a run takes
       // tens of minutes and the user is rarely looking at the page it
       // finishes on.
       "audiobook.updated": (raw) => {
-        invalidateBookEvent(queryClient, "audiobook.updated", parseGuidePayload(raw).bookId)
+        const { bookId } = parseGuidePayload(raw)
+        if (bookId) reload(narrationChanged(bookId))
       },
     }
 
@@ -199,33 +182,4 @@ export function useRealtime() {
       es.close()
     }
   }, [queryClient, router])
-}
-
-// BOOK_EVENT_KEYS is the one declared mapping from a book-scoped SSE
-// event to the query keys it busts — the SSE twin of defineMutation's
-// `invalidates` (#349). HTTP mutations declare their keys beside the
-// mutation; SSE was the one path that re-guessed them per handler, and
-// the guess had already drifted: the panels read their own keys.
-//
-// audiobook.updated carries the book key too: a finalize lands a new
-// files row (the MP3), so the detail page's formats and chapters
-// change with it. The guide is not embedded in the detail payload, so
-// its event busts only its own key.
-const BOOK_EVENT_KEYS = {
-  "guide.updated": (bookId: string) => [bookGuideQueryKey(bookId)],
-  "audiobook.updated": (bookId: string) => [
-    bookAudiobookQueryKey(bookId),
-    bookQueryKey(bookId),
-  ],
-} as const
-
-function invalidateBookEvent(
-  queryClient: ReturnType<typeof useQueryClient>,
-  event: keyof typeof BOOK_EVENT_KEYS,
-  bookId: string | undefined,
-) {
-  if (!bookId) return
-  for (const key of BOOK_EVENT_KEYS[event](bookId)) {
-    void queryClient.invalidateQueries({ queryKey: key })
-  }
 }
