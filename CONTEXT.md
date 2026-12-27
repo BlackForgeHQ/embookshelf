@@ -763,6 +763,8 @@ The hazard worth knowing: several call sites still branch on `book.format`, and 
 
 The saved position stands until the renderer reports, and the last known progress stands whenever a renderer knows the place but not how far through it is, which is an EPUB until it has been indexed. `fail` counts only while opening: one comic page that will not load is not a book that will not open. How far a page is through a paged book is `pageProgress` in `lib/locator.ts`, and a one-page book is finished by being open.
 
+A sitting begins once the server has said where the book was left, since the cached answer may be from before it was read on another device. `start` is that place, fixed until the reader closes: the renderer opens at it, and reloading the book changes nothing on screen. Every write also moves the app's cached copy of the book, and once the server has it, the lists, shelves and stats that show progress reload.
+
 **Distinct** from a shared shell, which ADR-0029 rejects: the session knows no format, no imperative handle and no layout. **Distinct** from `reading_sessions`, the time-spent rows behind the reading stats.
 
 ### Narratable format

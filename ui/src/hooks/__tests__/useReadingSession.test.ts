@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { createElement } from "react"
+import type { ReactNode } from "react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, renderHook } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -12,7 +15,8 @@ import { useReadingSession } from "../useReadingSession"
 const updateProgress = vi.fn()
 const navigate = vi.fn()
 
-vi.mock("@/api/books", () => ({
+vi.mock("@/api/books", async (original) => ({
+  ...(await original<typeof import("@/api/books")>()),
   updateProgress: (...args: Array<unknown>) => updateProgress(...args),
 }))
 // One router for the life of the app, as Next hands back.
@@ -29,9 +33,15 @@ const cfi = (c: string): Locator => ({ kind: "cfi", cfi: c })
 
 const SAVED = { progress: 0.5, at: page(120) }
 
+let client: QueryClient
+const wrapper = ({ children }: { children: ReactNode }) =>
+  createElement(QueryClientProvider, { client }, children)
+
 beforeEach(() => {
   vi.useFakeTimers()
+  client = new QueryClient()
   updateProgress.mockReset()
+  updateProgress.mockResolvedValue(undefined)
   navigate.mockReset()
 })
 afterEach(() => {
@@ -39,8 +49,72 @@ afterEach(() => {
 })
 
 function setup(debounceMs?: number) {
-  return renderHook(() => useReadingSession({ bookId: BOOK, saved: SAVED, debounceMs }))
+  return renderHook(
+    () => useReadingSession({ bookId: BOOK, saved: SAVED, debounceMs }),
+    { wrapper }
+  )
 }
+
+describe("start", () => {
+  // The renderer is opened at this. When it followed the cached book, a
+  // reload mid-read opened the book again at whatever had been saved last.
+  it("stays where the book was left for the whole sitting", () => {
+    const { result, rerender } = renderHook(
+      ({ saved }) => useReadingSession({ bookId: BOOK, saved, debounceMs: 600 }),
+      { wrapper, initialProps: { saved: SAVED } }
+    )
+    act(() => result.current.report(0.7, page(168)))
+    act(() => void vi.advanceTimersByTime(600))
+    rerender({ saved: { progress: 0.7, at: page(168) } })
+    expect(result.current.start).toEqual(page(120))
+  })
+})
+
+// The app keeps its own copy of the book, and nothing told it that the book
+// had been read: closing a book and opening it again went back to the start
+// of the last sitting, and the library showed the old progress.
+describe("the cached book", () => {
+  const key = ["book", BOOK]
+  const cached = () => client.getQueryData(key)
+  const stale = (k: ReadonlyArray<unknown>) =>
+    client.getQueryState(k)?.isInvalidated
+
+  beforeEach(() => {
+    client.setQueryData(key, { id: BOOK, title: "T", progress: 0.5, resumeCfi: "page:120", resumeAudio: "time:9.00" })
+    for (const k of [["books", { shelf: "reading" }], ["shelves"], ["stats", "reading", 84]])
+      client.setQueryData(k, {})
+  })
+
+  it("has the new position as soon as it is written", () => {
+    const { result } = setup(600)
+    act(() => result.current.report(0.75, page(180)))
+    act(() => result.current.exit())
+    expect(cached()).toMatchObject({ title: "T", progress: 0.75, resumeCfi: "page:180", resumeAudio: "time:9.00" })
+  })
+
+  it("keeps the two Renditions' positions apart", () => {
+    const { result } = setup(600)
+    act(() => result.current.report(0.75, time(60)))
+    act(() => result.current.settle())
+    expect(cached()).toMatchObject({ progress: 0.75, resumeCfi: "page:120", resumeAudio: "time:60.00" })
+  })
+
+  it("has everything that shows progress reload once the server has it", async () => {
+    let saved = () => {}
+    updateProgress.mockReturnValue(new Promise<void>((r) => (saved = r)))
+    const { result } = setup(600)
+    act(() => result.current.report(0.75, page(180)))
+    act(() => result.current.settle())
+    expect(stale(["shelves"])).toBe(false)
+
+    saved()
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)))
+    expect(stale(key)).toBe(true)
+    expect(stale(["books", { shelf: "reading" }])).toBe(true)
+    expect(stale(["shelves"])).toBe(true)
+    expect(stale(["stats", "reading", 84])).toBe(true)
+  })
+})
 
 // What a shell shows. Each of the four kept its own copy of this, and the
 // copies disagreed: a half-read PDF opened on an empty bar, a comic on a
@@ -312,7 +386,7 @@ describe("identity", () => {
   it("writes to the newest book, not the one captured at mount", () => {
     const { result, rerender } = renderHook(
       ({ bookId }) => useReadingSession({ bookId, saved: SAVED, debounceMs: 600 }),
-      { initialProps: { bookId: BOOK } }
+      { wrapper, initialProps: { bookId: BOOK } }
     )
     rerender({ bookId: "book-9" })
     act(() => result.current.report(0.2, page(2)))
@@ -330,7 +404,7 @@ describe("identity", () => {
   it("does not write when the book changes mid-session", () => {
     const { result, rerender } = renderHook(
       ({ bookId }) => useReadingSession({ bookId, saved: SAVED, debounceMs: 600 }),
-      { initialProps: { bookId: BOOK } }
+      { wrapper, initialProps: { bookId: BOOK } }
     )
     act(() => result.current.report(0.2, page(2)))
     rerender({ bookId: "book-9" })

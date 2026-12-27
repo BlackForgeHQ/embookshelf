@@ -29,10 +29,14 @@ vi.mock("@/lib/pdfjs", () => ({
     }),
   }),
 }))
+// How often a book was laid out, and whether laying it out ever finishes.
+const epub = vi.hoisted(() => ({ boots: 0, slow: false }))
 vi.mock("epubjs", () => ({
   default: () => ({
-    ready: Promise.reject(new Error("not a zip")),
-    renderTo: () => ({
+    ready: epub.slow
+      ? new Promise(() => {})
+      : Promise.reject(new Error("not a zip")),
+    renderTo: () => (epub.boots++, {
       themes: { default: () => undefined },
       on: () => undefined,
       destroy: () => undefined,
@@ -48,7 +52,11 @@ const json = (body: unknown, status = 200) =>
   })
 
 /** Opens a book. `pages` is the comic page count, or null to refuse it. */
-function open(over: Record<string, unknown>, pages: number | null = 10) {
+function open(
+  over: Record<string, unknown>,
+  pages: number | null = 10,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   const book = {
     id: "b1",
     title: "T",
@@ -62,7 +70,8 @@ function open(over: Record<string, unknown>, pages: number | null = 10) {
   }
   vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
     const url = String(input)
-    if (url.endsWith("/books/b1")) return Promise.resolve(json({ book }))
+    if (url.endsWith("/books/b1"))
+      return Promise.resolve(gone ? json({ error: "down" }, 503) : json({ book }))
     if (url.endsWith("/pages"))
       return Promise.resolve(
         pages === null ? json({ error: "bad archive" }, 500) : json({ count: pages })
@@ -72,9 +81,6 @@ function open(over: Record<string, unknown>, pages: number | null = 10) {
     if (url.endsWith("/progress"))
       return Promise.resolve(new Response(null, { status: 204 }))
     return Promise.resolve(json({ error: "not found" }, 404))
-  })
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
   })
   return render(
     <QueryClientProvider client={client}>
@@ -92,7 +98,13 @@ const filled = () =>
     )?.[1]
   )
 
+// The server has stopped answering for the book.
+let gone = false
+
 beforeEach(() => {
+  gone = false
+  epub.boots = 0
+  epub.slow = false
   pdf.pages = 240
   pdf.corrupt = false
   Element.prototype.scrollIntoView = () => undefined
@@ -123,6 +135,52 @@ describe("a book left part-way", () => {
     open({ format: "MP3", progress: 0.8, durationSeconds: 600 })
     await screen.findByLabelText("Play")
     expect(filled()).toBe(0)
+  })
+})
+
+describe("the book reloading", () => {
+  const cache = (over: Record<string, unknown>) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(["book", "b1"], {
+      id: "b1", title: "T", author: "A", progress: 0, genres: [], moods: [], tags: [], hasCover: false, ...over,
+    })
+    return client
+  }
+
+  // Read on the phone since this tab last asked. Opening at the old place
+  // would write it over the new one with the first page turned.
+  it("opens where the server says, not where the cache does", async () => {
+    open({ format: "CBZ", progress: 0.6, resumeCfi: "page:7" }, 10,
+      cache({ format: "CBZ", progress: 0.2, resumeCfi: "page:3" }))
+    await screen.findByAltText("Page 7")
+    expect(screen.queryByAltText("Page 3")).toBeNull()
+  })
+
+  it("opens at the cached place when the server does not answer", async () => {
+    gone = true
+    open({}, 10, cache({ format: "CBZ", progress: 0.2, resumeCfi: "page:3" }))
+    await screen.findByAltText("Page 3")
+  })
+
+  it("does not lay the book out again while it is being read", async () => {
+    epub.slow = true
+    const client = cache({ format: "EPUB" })
+    open({ format: "EPUB", resumeCfi: "epubcfi(/6/2)" }, 10, client)
+    await waitFor(() => expect(epub.boots).toBe(1))
+    client.setQueryData(["book", "b1"], (b: object) => ({ ...b, resumeCfi: "epubcfi(/6/8)" }))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(epub.boots).toBe(1)
+  })
+
+  it("keeps the book open when a reload fails", async () => {
+    const client = cache({ format: "CBZ" })
+    open({ format: "CBZ", resumeCfi: "page:3" }, 10, client)
+    await screen.findByAltText("Page 3")
+    gone = true
+    await client.invalidateQueries({ queryKey: ["book", "b1"] })
+    await waitFor(() => expect(client.getQueryState(["book", "b1"])?.status).toBe("error"))
+    expect(screen.getByAltText("Page 3")).toBeTruthy()
+    expect(screen.queryByText("Book not found.")).toBeNull()
   })
 })
 

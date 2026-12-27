@@ -66,11 +66,19 @@ export default function Reader() {
   const id = useRouteId()
   const book = useApiQuery(bookQuery(id))
 
-  if (book.isLoading) {
-    return <FullScreenMessage>Loading…</FullScreenMessage>
-  }
-  if (book.isError || !book.data) {
+  // The book this sitting has begun with. It begins once the server has said
+  // where the book was left, or could not: the cached answer may be from
+  // before it was read on another device, and the first page turned here
+  // would be saved over that. After that a reload, or a failed one, changes
+  // nothing for the reader.
+  const [begun, setBegun] = useState<string | null>(null)
+  if (begun !== id && book.data && !book.isFetching) setBegun(id)
+
+  if (book.isError && !book.data) {
     return <FullScreenMessage>Book not found.</FullScreenMessage>
+  }
+  if (!book.data || begun !== id) {
+    return <FullScreenMessage>Loading…</FullScreenMessage>
   }
   // Keyed: a reading session is one book's, and does not carry over.
   return <RenditionReader key={book.data.id} book={book.data} />
@@ -226,11 +234,8 @@ function RenditionSwitch({
 // What is EPUB-only and therefore lives here: the table of contents, the
 // selection toolbar, the highlight overlay, and a position named by CFI.
 function TextReaderShell({ book }: { book: BookDetail }) {
-  // Read through `lib/resume`, which owns both stored positions and
-  // hands back a string: EpubReader's boot effect has deps
-  // `[url, initialCfi]`, so a decoded `Locator` would re-boot epub.js on
-  // every render.
-  const initialCfi = resumeCfi(book)
+  // Read through `lib/resume`, which owns both stored positions.
+  const savedCfi = resumeCfi(book)
 
   // Chrome state, panel exclusivity and the bookmark mutation are the
   // shell module's (#351); what stays here is genuinely this shell's.
@@ -251,7 +256,7 @@ function TextReaderShell({ book }: { book: BookDetail }) {
     bookId: book.id,
     saved: {
       progress: book.progress,
-      at: initialCfi ? { kind: "cfi", cfi: initialCfi } : null,
+      at: savedCfi ? { kind: "cfi", cfi: savedCfi } : null,
     },
   })
   const percent = session.position.progress
@@ -420,7 +425,7 @@ function TextReaderShell({ book }: { book: BookDetail }) {
             <EpubReader
               ref={epubRef}
               url={`/api/v1/books/${book.id}/file`}
-              initialCfi={initialCfi}
+              initialCfi={session.start?.cfi}
               highlights={epubHighlights}
               onReady={({ toc: t }) => {
                 setToc(t.flatMap(flatten))
@@ -561,7 +566,7 @@ function PdfReaderShell({ book }: { book: BookDetail }) {
   // The human page number, which is what PdfReader's 1-based
   // `initialPage` wants. Undefined when the text position is a CFI, and
   // PdfReader then starts at p.1 (`lib/resume`).
-  const initialPage = resumePage(book)
+  const savedPage = resumePage(book)
 
   const shell = useReaderShell(book.id)
 
@@ -577,7 +582,7 @@ function PdfReaderShell({ book }: { book: BookDetail }) {
     bookId: book.id,
     saved: {
       progress: book.progress,
-      at: initialPage ? { kind: "page", page: initialPage } : null,
+      at: savedPage ? { kind: "page", page: savedPage } : null,
     },
   })
   const percent = session.position.progress
@@ -665,7 +670,7 @@ function PdfReaderShell({ book }: { book: BookDetail }) {
             <PdfReader
               ref={pdfRef}
               url={`/api/v1/books/${book.id}/file`}
-              initialPage={initialPage}
+              initialPage={session.start?.page}
               onReady={session.opened}
               onProgress={onPdfProgress}
               onError={session.fail}
@@ -757,28 +762,27 @@ function PdfReaderShell({ book }: { book: BookDetail }) {
 // significantly harder to read. The two shells report their position
 // through the same module but otherwise stand alone.
 function ComicReaderShell({ book }: { book: BookDetail }) {
+  const savedPage = resumePage(book)
+  const session = useReadingSession({
+    bookId: book.id,
+    saved: {
+      progress: book.progress,
+      at: savedPage ? { kind: "page", page: savedPage } : null,
+    },
+  })
   // ComicReader counts pages from 0; `lib/resume` hands back the human
   // page number, as every other consumer of the token wants it. The -1
   // is this reader's indexing and so converts at this reader's boundary
   // — the alternative, storing the indexing in the token or in the
   // resume module, is what made `page:7` mean p.8 in the reader chrome
   // and p.7 in the notebook.
-  const humanPage = resumePage(book)
-  const initialPage = humanPage === undefined ? 0 : Math.max(0, humanPage - 1)
+  const initialPage = Math.max(0, (session.start?.page ?? 1) - 1)
 
   const shell = useReaderShell(book.id)
   const [fitMode, setFitMode] = useState<ComicFitMode>("page")
   const [page, setPage] = useState<number>(initialPage)
   const [total, setTotal] = useState<number>(0)
   const comicRef = useRef<ComicReaderHandle>(null)
-
-  const session = useReadingSession({
-    bookId: book.id,
-    saved: {
-      progress: book.progress,
-      at: humanPage ? { kind: "page", page: humanPage } : null,
-    },
-  })
 
   const onComicProgress = (p: ComicProgress) => {
     setPage(p.page)
@@ -908,8 +912,21 @@ function AudioReaderShell({
   // currencies until the alignment map bridges them. Reading the shared
   // field is what lost the listener's place on every Read → Listen →
   // Read round trip (#200); `lib/resume` is where that split lives now.
-  const resumed = resumeSeconds(book)
-  const initialSeconds = resumed ?? 0
+  const savedSeconds = resumeSeconds(book)
+  const session = useReadingSession({
+    bookId: book.id,
+    saved: {
+      // A book's progress is shared by its two Renditions. A narration
+      // nobody has started is at its beginning however far the text was
+      // read, or the bar would say 80% beside a clock at 0:00.
+      progress: savedSeconds === undefined ? 0 : book.progress,
+      // Never null: zero seconds is a real position rather than "not
+      // open yet".
+      at: { kind: "time", seconds: savedSeconds ?? 0 },
+    },
+    debounceMs: CONTINUOUS_DEBOUNCE_MS,
+  })
+  const initialSeconds = session.start?.seconds ?? 0
 
   const [seconds, setSeconds] = useState(initialSeconds)
   const [duration, setDuration] = useState(book.durationSeconds ?? 0)
@@ -918,20 +935,6 @@ function AudioReaderShell({
   const [chapterIndex, setChapterIndex] = useState(-1)
   const shell = useReaderShell(book.id)
   const audioRef = useRef<AudioReaderHandle>(null)
-
-  const session = useReadingSession({
-    bookId: book.id,
-    saved: {
-      // A book's progress is shared by its two Renditions. A narration
-      // nobody has started is at its beginning however far the text was
-      // read, or the bar would say 80% beside a clock at 0:00.
-      progress: resumed === undefined ? 0 : book.progress,
-      // Never null: zero seconds is a real position rather than "not
-      // open yet".
-      at: { kind: "time", seconds: initialSeconds },
-    },
-    debounceMs: CONTINUOUS_DEBOUNCE_MS,
-  })
 
   const onAudioProgress = (p: AudioProgress) => {
     setSeconds(p.seconds)
