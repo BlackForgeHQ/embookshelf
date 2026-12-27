@@ -67,7 +67,9 @@ locked in the meantime.
 
 If `book.ISBN` is non-empty, `LookupByISBN` runs first. ISBN is an identity match: when Hardcover (or whoever ranks first) returns a hit for `978-…`, that's the right book. Skipping fan-out saves N-1 upstream calls per import — material when a 5k-book bookdrop processes overnight.
 
-If `book.ISBN` is empty, fall back to `Search(Query{Title, Author})` and apply only when top `Confidence ≥ 70`. Rationale: scorer's 65 tier is "title contains" (every Goodreads search hit clears that); 70 demands a stronger token alignment, filtering pure prefix-noise like "Java" matching every Java book ever written.
+If `book.ISBN` is empty, or the chain found nothing, fall back to `Search(Query{Title, Author})` — without the ISBN, which has been asked about — and apply only when top `Confidence ≥ 70`. Rationale: scorer's 65 tier is "title contains" (every Goodreads search hit clears that); 70 demands a stronger token alignment, filtering pure prefix-noise like "Java" matching every Java book ever written.
+
+If that finds nothing either, a cover guessed from the ISBN (ADR-0011 §1) is tried for a book that has none. It is fetched like any provider cover, and a picture too small to be one is refused.
 
 ### 4. Cover applied if-and-only-if both: cover unlocked AND `!book.HasCover`
 

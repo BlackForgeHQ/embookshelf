@@ -85,11 +85,16 @@ type Match struct {
 // ErrNotAsked is returned by a provider that sent no request: it is missing
 // its token, or the query holds nothing it can search by. That is neither an
 // answer nor a failure, and an empty result would claim it was one.
+//
+// Matches may come with it. They are guesses: an address worth trying, that
+// nobody has said is there. They can be shown to somebody who will look, and
+// tried when there is nothing better, but the search is not over for them.
 var ErrNotAsked = errors.New("provider: nothing to ask")
 
 // Provider is the strategy interface implemented per external source.
 // Search returns no matches and no error only when the source was asked and
-// had none.
+// had none. A match returned without an error is the source's own answer; one
+// returned beside ErrNotAsked is a guess.
 type Provider interface {
 	Name() Source
 	Search(ctx context.Context, q Query) ([]Match, error)

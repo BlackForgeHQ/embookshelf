@@ -75,6 +75,22 @@ func writeSearchError(c *gin.Context, op string, err error) {
 	}
 }
 
+// enrichQuery reads what to search by. A field the request names is taken as
+// it is, empty included: the user cleared it. One it leaves out is the book's.
+func enrichQuery(c *gin.Context, book model.Book) provider.Query {
+	field := func(name, stored string) string {
+		if v, sent := c.GetQuery(name); sent {
+			return strings.TrimSpace(v)
+		}
+		return stored
+	}
+	return provider.Query{
+		Title:  field("title", book.Title),
+		Author: field("author", book.Author),
+		ISBN:   field("isbn", book.ISBN),
+	}
+}
+
 // EnrichSearch fans a metadata query across every configured provider and
 // returns merged, confidence-sorted matches. Query params override the
 // book's stored title/author so the user can refine the search from the
@@ -84,13 +100,7 @@ func writeSearchError(c *gin.Context, op string, err error) {
 //	?author=<string>
 //	?isbn=<string>
 func (h *Handler) EnrichSearch(c *gin.Context, s bookScope) {
-	book := s.Book
-
-	q := provider.Query{
-		Title:  firstNonEmpty(strings.TrimSpace(c.Query("title")), book.Title),
-		Author: firstNonEmpty(strings.TrimSpace(c.Query("author")), book.Author),
-		ISBN:   firstNonEmpty(strings.TrimSpace(c.Query("isbn")), book.ISBN),
-	}
+	q := enrichQuery(c, s.Book)
 
 	result, err := h.enrich.Search(c.Request.Context(), q)
 	if err != nil {
@@ -127,13 +137,7 @@ func (h *Handler) EnrichSearch(c *gin.Context, s bookScope) {
 // Client disconnect cancels the request context, which cancels every
 // in-flight provider HTTP call via net/http's context integration.
 func (h *Handler) EnrichStream(c *gin.Context, s bookScope) {
-	book := s.Book
-
-	q := provider.Query{
-		Title:  firstNonEmpty(strings.TrimSpace(c.Query("title")), book.Title),
-		Author: firstNonEmpty(strings.TrimSpace(c.Query("author")), book.Author),
-		ISBN:   firstNonEmpty(strings.TrimSpace(c.Query("isbn")), book.ISBN),
-	}
+	q := enrichQuery(c, s.Book)
 
 	// SSE headers must land before the first write; once Gin buffers
 	// anything else the browser won't upgrade the response.
@@ -346,6 +350,10 @@ func (h *Handler) EnrichApplyCover(c *gin.Context, s bookScope) {
 	if err != nil {
 		if errors.Is(err, service.ErrBadCoverURL) {
 			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		if errors.Is(err, service.ErrNoCover) {
+			writeError(c, http.StatusNotFound, err.Error())
 			return
 		}
 		writeServerError(c, "cover-from-url", err)

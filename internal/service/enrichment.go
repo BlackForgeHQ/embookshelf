@@ -3,11 +3,16 @@
 package service
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif" // the formats a cover's size is read from
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"log/slog"
 	"net/http"
@@ -299,7 +304,8 @@ func (p *poll) err(ctx context.Context) error {
 // fanOut asks every provider in active at once and passes each one's answer
 // to report as it arrives, one call at a time. A provider that failed is
 // reported with its error and does not stop the others (ADR-0013); one with
-// nothing to ask is not reported. The error is about the whole round:
+// nothing to ask is reported only if it has a guess, which counts as no
+// answer. The error is about the whole round:
 // ErrNoProviderAnswered, or the caller having gone.
 func (s *EnrichmentService) fanOut(
 	ctx context.Context,
@@ -315,12 +321,16 @@ func (s *EnrichmentService) fanOut(
 	for _, p := range active {
 		wg.Go(func() {
 			matches, err := s.ask(ctx, p, q)
-			if ctx.Err() != nil || errors.Is(err, provider.ErrNotAsked) {
+			notAsked := errors.Is(err, provider.ErrNotAsked)
+			if ctx.Err() != nil || (notAsked && len(matches) == 0) {
 				return
 			}
 			mu.Lock()
 			defer mu.Unlock()
 			round.count(err)
+			if notAsked {
+				err = nil
+			}
 			report(p.Name(), matches, err)
 		})
 	}
@@ -466,16 +476,23 @@ func (s *EnrichmentService) SearchStream(ctx context.Context, q provider.Query) 
 // providers first, unranked in catalog order behind them (ADR-0011).
 // ErrNoProviderAnswered when every provider asked failed.
 func (s *EnrichmentService) LookupByISBN(ctx context.Context, isbn string) (*provider.Match, provider.Source, error) {
+	match, _, src, err := s.walkISBN(ctx, isbn)
+	return match, src, err
+}
+
+// walkISBN is the chain. Only an answer ends it; the first guess on the way
+// comes back too, for a caller with a use for one.
+func (s *EnrichmentService) walkISBN(ctx context.Context, isbn string) (match, guess *provider.Match, src provider.Source, err error) {
 	isbn = strings.TrimSpace(isbn)
 	if isbn == "" {
-		return nil, "", nil
+		return nil, nil, "", nil
 	}
 	// Same resolver as the two fan-out paths, which is what keeps the
 	// enabled set and the priority order from drifting between them. It
 	// also carries the degrade-closed policy (ADR-0013 §4).
 	active, err := s.activeProviders(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 
 	q := provider.Query{ISBN: isbn}
@@ -489,15 +506,19 @@ func (s *EnrichmentService) LookupByISBN(ctx context.Context, isbn string) (*pro
 		if len(matches) == 0 {
 			continue
 		}
+		if err != nil {
+			guess = cmp.Or(guess, &matches[0])
+			continue
+		}
 		best := matches[0]
 		for i := range matches[1:] {
 			if matches[i+1].Confidence > best.Confidence {
 				best = matches[i+1]
 			}
 		}
-		return &best, p.Name(), nil
+		return &best, guess, p.Name(), nil
 	}
-	return nil, "", walk.err(ctx)
+	return nil, guess, "", walk.err(ctx)
 }
 
 // ApplyOptions controls how a provider candidate is merged onto the
@@ -623,46 +644,45 @@ func (s *EnrichmentService) ApplyMatch(ctx context.Context, bookID string, m pro
 // preserved (the local EPUB/PDF extraction is usually trustworthy).
 //
 // Preference order:
-//  1. ISBN chain — if book has an ISBN, walk LookupByISBN.
-//  2. Fan-out via Search, pick the top result if Confidence >= 70.
+//  1. ISBN chain — if book has an ISBN, walk it.
+//  2. Fan-out via Search by title and author, pick the top result if
+//     Confidence >= 70. Not by the ISBN: that has just been asked about.
+//  3. A guess the chain came across: a cover, for a book that has none.
 //
 // The error is why nothing was learned: no provider answered, or the
 // settings or the write failed. The caller is a job, and trying again later
 // is what it is for. A provider that answered with no match is not an error.
 func (s *EnrichmentService) AutoEnrich(ctx context.Context, book model.Book) (bool, error) {
-	var match *provider.Match
+	var match, guess *provider.Match
 	var src provider.Source
 
 	isbn := cmp.Or(strings.TrimSpace(book.ISBN), strings.TrimSpace(book.ISBN10))
 	if isbn != "" {
-		m, p, err := s.LookupByISBN(ctx, isbn)
+		var err error
+		match, guess, src, err = s.walkISBN(ctx, isbn)
 		if err != nil {
 			slog.Warn("auto-enrich isbn lookup", "book", book.ID, "err", err)
 		}
-		match = m
-		src = p
 	}
 
 	if match == nil {
 		result, err := s.Search(ctx, provider.Query{
 			Title:  book.Title,
 			Author: book.Author,
-			ISBN:   isbn,
 		})
 		if err != nil {
 			return false, err
 		}
-		if len(result.Matches) == 0 {
-			return false, nil
-		}
 		// Apply only when the top hit is reasonably confident — the
 		// scorer's 65 tier is "title contains"; 70 filters out pure
 		// token-overlap noise.
-		if result.Matches[0].Confidence < 70 {
-			return false, nil
+		if len(result.Matches) > 0 && result.Matches[0].Confidence >= 70 {
+			match = &result.Matches[0]
+			src = match.Source
 		}
-		m := result.Matches[0]
-		match = &m
+	}
+	if match == nil && guess != nil {
+		match, src = guess, guess.Source
 	}
 	if match == nil {
 		return false, nil
@@ -847,6 +867,15 @@ func coverRedirectPolicy() func(req *http.Request, via []*http.Request) error {
 // rejection from transient network failures.
 var ErrBadCoverURL = errors.New("cover URL not allowed")
 
+// ErrNoCover is returned when the address answers with a picture that is not
+// a cover: Amazon sends a single transparent pixel for a book it does not
+// have, and that used to become the book's cover.
+var ErrNoCover = errors.New("the provider has no cover for this book")
+
+// minCoverSide is the least a cover measures each way, in pixels. Real
+// thumbnails are several times that.
+const minCoverSide = 16
+
 // maxCoverBytes is a safety cap for the cover download (10 MB is very generous
 // for a book cover).
 const maxCoverBytes = 10 * 1024 * 1024
@@ -903,6 +932,11 @@ func (s *EnrichmentService) ImportCoverFromURL(ctx context.Context, bookID, rawU
 	mime := fileproc.SniffImageMime(body)
 	if mime == "" {
 		return "", errors.New("not an image")
+	}
+	// WebP has no decoder here, so its size is not known and it goes through.
+	if size, _, err := image.DecodeConfig(bytes.NewReader(body)); err == nil &&
+		(size.Width < minCoverSide || size.Height < minCoverSide) {
+		return "", ErrNoCover
 	}
 
 	sum := sha256.Sum256(body)

@@ -20,15 +20,6 @@ export type EnrichMatch = {
   confidence: number
 }
 
-export type EnrichResult = {
-  query: { title: string; author: string; isbn: string }
-  matches: Array<EnrichMatch>
-  // IDs of providers the server actually queried for this request —
-  // excludes disabled ones. Empty when no provider is enabled or when
-  // the query was blank (server short-circuits).
-  providers: Array<string>
-}
-
 // Wire-side provider IDs (matches internal/provider/provider.go Source
 // constants) mapped to display labels. Used for the enrichment panel's
 // empty-state copy so the UI lists what was actually searched.
@@ -41,27 +32,9 @@ export const PROVIDER_LABELS: Record<string, string> = {
   duckduckgo: "DuckDuckGo",
 }
 
-
-export type EnrichQuery = {
-  title?: string
-  author?: string
-  isbn?: string
-}
-
-export async function fetchEnrichment(
-  bookId: string,
-  q: EnrichQuery = {}
-): Promise<EnrichResult> {
-  const qs = new URLSearchParams()
-  if (q.title) qs.set("title", q.title)
-  if (q.author) qs.set("author", q.author)
-  if (q.isbn) qs.set("isbn", q.isbn)
-  const query = qs.toString()
-  const path = query
-    ? `/api/v1/books/${bookId}/enrich?${query}`
-    : `/api/v1/books/${bookId}/enrich`
-  return api<EnrichResult>(path)
-}
+// Every field goes over the wire, the empty ones too: a field the user has
+// cleared is not searched by, while one left out would be the book's own.
+export type EnrichQuery = { title: string; author: string; isbn: string }
 
 export const applyCoverFromUrl = defineMutation({
   fn: (args: { bookId: string; url: string }): Promise<{ coverMime: string }> =>
@@ -95,15 +68,10 @@ export function streamEnrichment(
   q: EnrichQuery,
   onEvent: (ev: EnrichStreamEvent) => void
 ): () => void {
-  const qs = new URLSearchParams()
-  if (q.title) qs.set("title", q.title)
-  if (q.author) qs.set("author", q.author)
-  if (q.isbn) qs.set("isbn", q.isbn)
-  const query = qs.toString()
-  const url = query
-    ? `/api/v1/books/${bookId}/enrich/stream?${query}`
-    : `/api/v1/books/${bookId}/enrich/stream`
-  const es = new EventSource(url, { withCredentials: true })
+  const es = new EventSource(
+    `/api/v1/books/${bookId}/enrich/stream?${new URLSearchParams(q)}`,
+    { withCredentials: true }
+  )
   es.addEventListener("match", (e) => {
     try {
       const match = JSON.parse(e.data) as EnrichMatch

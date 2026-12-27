@@ -1194,7 +1194,7 @@ first successful match** rather than merging:
 1. Hardcover (richest structured data when keyed)
 2. Google Books
 3. Open Library
-4. Amazon (cover + minimal metadata)
+4. Amazon (a guessed cover address, which never ends the walk)
 5. Goodreads / DuckDuckGo (last-resort fallbacks)
 
 The chain stops on the first non-empty result — different from the

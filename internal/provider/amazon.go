@@ -32,6 +32,11 @@ func (*Amazon) Name() Source { return SourceAmazon }
 // query carries an ISBN we can convert to ISBN-10. Other providers
 // own the metadata side; Amazon is here strictly for "the cover the
 // other two don't have".
+//
+// It asks nobody: the match is an address made out of the ISBN, so it
+// comes beside ErrNotAsked, as a guess. Passing for an answer it ended
+// the ISBN chain for books Amazon had never heard of, and hid that every
+// other provider was down.
 func (a *Amazon) Search(_ context.Context, q Query) ([]Match, error) {
 	isbn10 := toISBN10(q.ISBN)
 	if isbn10 == "" {
@@ -50,5 +55,5 @@ func (a *Amazon) Search(_ context.Context, q Query) ([]Match, error) {
 		// corroboration, so this should sort below proper metadata
 		// hits from Google Books / Open Library.
 		Confidence: 30,
-	}}, nil
+	}}, ErrNotAsked
 }

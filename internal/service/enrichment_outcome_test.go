@@ -3,8 +3,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/gif"
+	"image/png"
 	"testing"
 
 	"github.com/blackforge/embookshelf/internal/model"
@@ -15,12 +19,14 @@ import (
 type scriptedProvider struct {
 	id     provider.Source
 	calls  int
+	asked  provider.Query // the last query
 	answer func(ctx context.Context) ([]provider.Match, error)
 }
 
 func (p *scriptedProvider) Name() provider.Source { return p.id }
-func (p *scriptedProvider) Search(ctx context.Context, _ provider.Query) ([]provider.Match, error) {
+func (p *scriptedProvider) Search(ctx context.Context, q provider.Query) ([]provider.Match, error) {
 	p.calls++
+	p.asked = q
 	return p.answer(ctx)
 }
 
@@ -146,5 +152,99 @@ func TestAProviderNotAskedHasNoHealth(t *testing.T) {
 	svc.awaitHealthWrites()
 	if len(settings.errs) != 0 || len(settings.successes) != 1 || settings.successes[0] != "b" {
 		t.Errorf("health: successes %v, errors %v; want only b's success", settings.successes, settings.errs)
+	}
+}
+
+// TestAGuessIsNotAnAnswer — Amazon makes a cover address out of any ISBN
+// without asking anybody. That ended the chain for books it had never heard
+// of, before a provider that had, and told the auto-enrich job that all was
+// well while every real provider was down.
+func TestAGuessIsNotAnAnswer(t *testing.T) {
+	ctx := context.Background()
+	const isbn = "9780441013593"
+	const address = "https://images-na.ssl-images-amazon.com/images/P/0441013597.01.LZZZZZZZ.jpg"
+	guess := func(context.Context) ([]provider.Match, error) {
+		return []provider.Match{{Source: "guesser", CoverURL: address, Confidence: 30}}, provider.ErrNotAsked
+	}
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 200, 300))); err != nil {
+		t.Fatal(err)
+	}
+	setup := func(other func(context.Context) ([]provider.Match, error)) (*EnrichmentService, *scriptedProvider, *fakeProviderSettings, *fakeCoverStore, *stubHTTP) {
+		b := &scriptedProvider{id: "b", answer: other}
+		svc, settings, _ := outcomeHarness(t, &scriptedProvider{id: "guesser", answer: guess}, b)
+		covers, web := &fakeCoverStore{}, &stubHTTP{status: 200, ctype: "image/png", body: picture.Bytes()}
+		svc.covers = covers
+		return svc.WithHTTPClient(web), b, settings, covers, web
+	}
+	book := model.Book{ID: "b1", Title: "Dune", Author: "Frank Herbert", ISBN: isbn}
+
+	t.Run("the chain goes on past it", func(t *testing.T) {
+		svc, _, settings, _, web := setup(says(withConfidence(fullMatch, 95)))
+		m, src, err := svc.LookupByISBN(ctx, isbn)
+		if err != nil || src != "b" || m == nil || m.Publisher != "Provider Publisher" {
+			t.Errorf("LookupByISBN = %+v from %q, %v; want b's answer", m, src, err)
+		}
+		if web.calls != 0 {
+			t.Errorf("the guess was tried %d times", web.calls)
+		}
+		svc.awaitHealthWrites()
+		if len(settings.successes) != 1 || settings.successes[0] != "b" {
+			t.Errorf("healthy: %v, want only b", settings.successes)
+		}
+	})
+	t.Run("everybody else is down", func(t *testing.T) {
+		svc, _, _, covers, _ := setup(fails(errUpstream))
+		if _, _, err := svc.LookupByISBN(ctx, isbn); !errors.Is(err, ErrNoProviderAnswered) {
+			t.Errorf("LookupByISBN = %v, want ErrNoProviderAnswered", err)
+		}
+		if _, err := svc.AutoEnrich(ctx, book); !errors.Is(err, ErrNoProviderAnswered) {
+			t.Errorf("AutoEnrich = %v, want ErrNoProviderAnswered, to be tried again", err)
+		}
+		if covers.saved != nil {
+			t.Error("AutoEnrich settled for the guess during an outage")
+		}
+	})
+	t.Run("nobody has the book", func(t *testing.T) {
+		svc, b, _, covers, _ := setup(says())
+		if m, _, err := svc.LookupByISBN(ctx, isbn); m != nil || err != nil {
+			t.Errorf("LookupByISBN = %+v, %v; want no match", m, err)
+		}
+		if _, err := svc.AutoEnrich(ctx, book); err != nil {
+			t.Fatalf("AutoEnrich: %v", err)
+		}
+		if want := (provider.Query{Title: "Dune", Author: "Frank Herbert"}); b.asked != want {
+			t.Errorf("then asked for %+v, want %+v: the ISBN had been asked about", b.asked, want)
+		}
+		if covers.saved == nil {
+			t.Error("the guessed cover was not tried for a book without one")
+		}
+	})
+	t.Run("a person searching sees it", func(t *testing.T) {
+		svc, _, _, _, _ := setup(fails(errUpstream))
+		var got []provider.Source
+		for ev := range svc.SearchStream(ctx, provider.Query{ISBN: isbn}) {
+			if ev.Match != nil {
+				got = append(got, ev.Provider)
+			}
+		}
+		if len(got) != 1 || got[0] != "guesser" {
+			t.Errorf("matches from %v, want the guess", got)
+		}
+	})
+}
+
+// TestAPixelIsNotACover — what Amazon sends for a book it does not have.
+func TestAPixelIsNotACover(t *testing.T) {
+	var pixel bytes.Buffer
+	if err := gif.Encode(&pixel, image.NewGray(image.Rect(0, 0, 1, 1)), nil); err != nil {
+		t.Fatal(err)
+	}
+	svc, _, covers := newEnrichForTest(t)
+	svc.WithHTTPClient(&stubHTTP{status: 200, ctype: "image/gif", body: pixel.Bytes()})
+
+	_, err := svc.ImportCoverFromURL(context.Background(), "b1", "https://images-na.ssl-images-amazon.com/images/P/0.jpg")
+	if !errors.Is(err, ErrNoCover) || covers.saved != nil {
+		t.Errorf("err = %v, saved %d bytes; want ErrNoCover and nothing saved", err, len(covers.saved))
 	}
 }
