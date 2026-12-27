@@ -71,7 +71,11 @@ The act of attaching an identity to a user. Two ways it happens:
 
 ### Auto-link
 
-Login-time linking gated by the admin flag `AllowLocalAccountLinking`. When an External identity matches no row but its email claim matches a local user, the Provisioner attaches the identity to that user instead of rejecting the login. Status-gated on both auth surfaces: a pending or denied user never auto-links — the outcome is pending/denied, not a session. The flag gates only the first identity (local-password → SSO crossover); a user with at least one identity attaches further providers without it. Relies on the IdP-verified email — GitHub explicitly rejects unverified emails; Google and generic OIDC trust the `email_verified` claim.
+Login-time linking gated by the admin flag `AllowLocalAccountLinking`. When an External identity matches no row but its email claim matches a local user, the Provisioner attaches the identity to that user instead of rejecting the login. Status-gated on both auth surfaces: a pending or denied user never auto-links — the outcome is pending/denied, not a session. The flag gates only the first identity (local-password → SSO crossover); a user with at least one identity attaches further providers without it. Only an email the provider vouches for finds an account (`ExternalIdentity.EmailVerified`): GitHub hands out verified addresses only, the proxy is trusted whole, and Google and generic OIDC must send `email_verified: true` about that very address. A missing claim is not a yes. Anyone else signs in the way they do now and links from the account panel. The refusal looks like any other in the browser; the server log names the reason.
+
+### Account status
+
+`users.status`: **active**, **pending** (created by a first SSO login, awaiting an admin) or **denied**. `model.User.Active()` is the one answer to whether an account may be used, and every way in asks it: password, session, SSO, forward-auth, OPDS Basic auth, API token. Sessions are asked on every request, so denying somebody takes effect at once; it also deletes their sessions, so approving them again starts from a fresh sign-in. The right password on an account that is not active is told so; a wrong one learns nothing.
 
 ### Password reset lifecycle
 

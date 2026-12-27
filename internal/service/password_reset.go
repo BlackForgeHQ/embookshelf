@@ -191,15 +191,16 @@ func (s *PasswordResetService) Confirm(ctx context.Context, plainToken, newPassw
 	return nil
 }
 
-// evictSessions drops every session for a user after their password changes,
-// logging rather than returning a failure — the password is already written,
-// and the caller has nothing useful to do with the error.
+// evictSessions drops every session for a user after their password changes or
+// their account is denied, logging rather than returning a failure — the
+// change is already written, and the caller has nothing useful to do with the
+// error.
 func evictSessions(ctx context.Context, sessions sessionEvictor, userID, reason string) {
 	if sessions == nil {
 		return
 	}
 	if _, err := sessions.DeleteForUser(ctx, userID); err != nil {
-		slog.Warn("evict sessions after password change",
+		slog.Warn("evict sessions",
 			"err", err, "user_id", userID, "reason", reason)
 	}
 }

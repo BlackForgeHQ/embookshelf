@@ -162,9 +162,7 @@ func (s *APITokenService) RevokeAny(ctx context.Context, id string) error {
 // UserByToken resolves a presented token to its owner. Every refusal is
 // ErrInvalidAPIToken; anything else is an infrastructure failure.
 //
-// The owner must be active. Sessions leave the pending gate to the SPA,
-// but a token has no SPA in front of it, so a pending or denied user's
-// token is refused here.
+// The owner must be active, as for every other way in.
 func (s *APITokenService) UserByToken(ctx context.Context, raw string) (model.User, error) {
 	if !strings.HasPrefix(raw, APITokenPrefix) || len(raw) <= len(APITokenPrefix) {
 		return model.User{}, ErrInvalidAPIToken
@@ -184,7 +182,7 @@ func (s *APITokenService) UserByToken(ctx context.Context, raw string) (model.Us
 		}
 		return model.User{}, fmt.Errorf("token owner lookup: %w", err)
 	}
-	if u.Status != model.UserStatusActive {
+	if !u.Active() {
 		return model.User{}, ErrInvalidAPIToken
 	}
 	// Bookkeeping, not authentication: a failed touch must not refuse a

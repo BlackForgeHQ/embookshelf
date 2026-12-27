@@ -88,6 +88,8 @@ func (h *Handler) Login(c *gin.Context) {
 		switch {
 		case errIsOneOf(err, service.ErrInvalidCredentials):
 			writeError(c, http.StatusUnauthorized, "invalid email or password")
+		case errIsOneOf(err, service.ErrAccountNotActive):
+			writeError(c, http.StatusForbidden, err.Error())
 		default:
 			writeServerError(c, "login", err)
 		}

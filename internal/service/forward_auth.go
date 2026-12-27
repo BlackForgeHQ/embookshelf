@@ -59,7 +59,9 @@ func (s *ForwardAuthService) ResolveProxyIdentity(ctx context.Context, subject, 
 		Issuer:   ProxyIssuer,
 		Subject:  subject,
 		Email:    email,
-		Name:     name,
+		// The proxy is the authentication, the address included.
+		EmailVerified: true,
+		Name:          name,
 	})
 	if err != nil {
 		return model.User{}, err

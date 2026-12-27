@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -145,6 +146,7 @@ type fakeIdP struct {
 	url     string
 	subject string
 	nonce   string
+	email   string // the email claims, as JSON members
 }
 
 func newFakeIdP(t *testing.T) *fakeIdP {
@@ -156,14 +158,14 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 	disc := &oidctest.Server{PublicKeys: []oidctest.PublicKey{
 		{PublicKey: priv.Public(), KeyID: "k1", Algorithm: oidc.RS256},
 	}}
-	idp := &fakeIdP{subject: "sub-1"}
+	idp := &fakeIdP{subject: "sub-1", email: `"email":"reader@idp.test"`}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/token" {
 			disc.ServeHTTP(w, r)
 			return
 		}
-		claims := fmt.Sprintf(`{"iss":%q,"aud":"client","sub":%q,"nonce":%q,"exp":%d,"email":"reader@idp.test"}`,
-			idp.url, idp.subject, idp.nonce, time.Now().Add(time.Hour).Unix())
+		claims := fmt.Sprintf(`{"iss":%q,"aud":"client","sub":%q,"nonce":%q,"exp":%d,%s}`,
+			idp.url, idp.subject, idp.nonce, time.Now().Add(time.Hour).Unix(), idp.email)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"access_token": "at", "token_type": "Bearer",
@@ -275,5 +277,100 @@ func TestRefusedLoginLandsOnTheLoginPage(t *testing.T) {
 
 	if got, want := rec.Header().Get("Location"), "/login?oidcError=stateMismatch"; got != want {
 		t.Errorf("landed on %q, want %q", got, want)
+	}
+}
+
+// Signing in with a provider finds an existing account by its email only when
+// the provider says the address is theirs.
+func TestSigningInFindsAnAccountOnlyByAVerifiedEmail(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, claims, emailClaim string
+		want                     string
+	}{
+		{name: "verified", claims: `"email":"Reader@example.com","email_verified":true`, want: "/"},
+		{name: "verified, as a string", claims: `"email":"reader@example.com","email_verified":"true"`, want: "/"},
+		{name: "not verified", claims: `"email":"reader@example.com","email_verified":false`, want: "/login?oidcError=userNotProvisioned"},
+		{name: "not said", claims: `"email":"reader@example.com"`, want: "/login?oidcError=userNotProvisioned"},
+		{
+			name: "said of another address", emailClaim: "upn",
+			claims: `"email":"me@idp.test","email_verified":true,"upn":"reader@example.com"`,
+			want:   "/login?oidcError=userNotProvisioned",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, idp := newAccountFixture(t), newFakeIdP(t)
+			idp.email = tc.claims
+			if err := f.settings.SetGenericOIDC(ctx, repo.GenericOIDCConfig{
+				Enabled: true, ClientID: "client", IssuerURI: idp.url,
+				ClaimMapping: repo.ClaimMapping{Email: tc.emailClaim},
+			}); err != nil {
+				t.Fatalf("configure provider: %v", err)
+			}
+			me := f.user(t, "reader@example.com", "")
+
+			toIdP, err := url.Parse(f.do(http.MethodGet, "/api/v1/auth/oidc/generic", "", nil).Header().Get("Location"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			idp.nonce = toIdP.Query().Get("nonce")
+			back := f.do(http.MethodGet, "/api/v1/auth/oidc/callback?code=c&state="+toIdP.Query().Get("state"), "", nil)
+
+			if got := back.Header().Get("Location"); got != tc.want {
+				t.Errorf("landed on %q, want %q", got, tc.want)
+			}
+			got, err := f.identities.GetByIssuerSubject(ctx, idp.url, idp.subject)
+			if linked := err == nil && got.UserID == me.ID; linked != (tc.want == "/") {
+				t.Errorf("linked = %v", linked)
+			}
+		})
+	}
+}
+
+// Denying somebody ends what they have open and closes every way back in, and
+// approving them again does not bring an old session back to life.
+func TestADeniedUserIsOut(t *testing.T) {
+	const password = "correct horse battery"
+	ctx := context.Background()
+	f := newAccountFixture(t)
+	admin := f.user(t, "admin@example.com", "")
+	me := f.user(t, "reader@example.com", password)
+	cookie := f.signIn(t, me.ID)
+	login := func() int {
+		return f.do(http.MethodPost, "/api/v1/auth/login",
+			`{"email":"reader@example.com","password":"`+password+`"}`, nil).Code
+	}
+	account := func(c *http.Cookie) int { return f.do(http.MethodGet, "/api/v1/account/identities", "", c).Code }
+	if got := account(cookie); got != http.StatusOK {
+		t.Fatalf("before: account = %d, want 200", got)
+	}
+
+	if _, err := f.auth.DenyUser(ctx, admin.ID, me.ID); err != nil {
+		t.Fatalf("DenyUser: %v", err)
+	}
+	if got := account(cookie); got != http.StatusUnauthorized {
+		t.Errorf("open session: account = %d, want 401", got)
+	}
+	if got := account(f.signIn(t, me.ID)); got != http.StatusUnauthorized {
+		t.Errorf("a session issued anyway: account = %d, want 401", got)
+	}
+	if got := login(); got != http.StatusForbidden {
+		t.Errorf("login = %d, want 403", got)
+	}
+	if _, err := f.auth.Verify(ctx, me.Email, password); !errors.Is(err, service.ErrAccountNotActive) {
+		t.Errorf("e-reader sign-in: err = %v, want ErrAccountNotActive", err)
+	}
+	if _, err := f.auth.Verify(ctx, me.Email, "wrong password"); !errors.Is(err, service.ErrInvalidCredentials) {
+		t.Errorf("wrong password: err = %v, want ErrInvalidCredentials", err)
+	}
+
+	if _, err := f.auth.ApproveUser(ctx, admin.ID, me.ID); err != nil {
+		t.Fatalf("ApproveUser: %v", err)
+	}
+	if got := account(cookie); got != http.StatusUnauthorized {
+		t.Errorf("old session after approval: account = %d, want 401", got)
+	}
+	if got := login(); got != http.StatusOK {
+		t.Errorf("login after approval = %d, want 200", got)
 	}
 }

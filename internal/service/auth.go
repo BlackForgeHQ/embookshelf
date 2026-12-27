@@ -22,9 +22,12 @@ const SessionTTL = 7 * 24 * time.Hour
 // half was wrong.
 var (
 	ErrInvalidCredentials = errors.New("invalid email or password")
-	ErrSignupClosed       = errors.New("signup is disabled — an administrator must create your account")
-	ErrEmailTaken         = errors.New("that email is already registered")
-	ErrCannotTargetSelf   = errors.New("cannot change your own approval status")
+	// ErrAccountNotActive answers a right password on an account that is
+	// pending or denied. Only its owner gets to see it.
+	ErrAccountNotActive = errors.New("this account is not active — ask an administrator")
+	ErrSignupClosed     = errors.New("signup is disabled — an administrator must create your account")
+	ErrEmailTaken       = errors.New("that email is already registered")
+	ErrCannotTargetSelf = errors.New("cannot change your own approval status")
 )
 
 // userStatusRepo is the slice of UserRepo that ApproveUser and DenyUser
@@ -49,23 +52,14 @@ func NewAuthService(users *repo.UserRepo, sessions *repo.SessionRepo, hub *sse.H
 
 // Login verifies credentials and issues a new session.
 func (s *AuthService) Login(ctx context.Context, email, password, userAgent string) (model.Session, model.User, error) {
-	u, err := s.users.GetByEmail(ctx, email)
+	u, err := s.Verify(ctx, email, password)
 	if err != nil {
-		if errors.Is(err, repo.ErrNotFound) {
-			return model.Session{}, model.User{}, ErrInvalidCredentials
-		}
 		return model.Session{}, model.User{}, err
 	}
-	if err := auth.VerifyPassword(u.PasswordHash, password); err != nil {
-		return model.Session{}, model.User{}, ErrInvalidCredentials
-	}
-
 	sess, err := s.sessions.Create(ctx, u.ID, userAgent, SessionTTL)
 	if err != nil {
 		return model.Session{}, model.User{}, err
 	}
-	// Fire-and-forget last-seen update.
-	_ = s.users.TouchLastSeen(ctx, u.ID, time.Now())
 	return sess, u, nil
 }
 
@@ -75,7 +69,9 @@ func (s *AuthService) Logout(ctx context.Context, sessionID string) error {
 }
 
 // Verify checks credentials and returns the user without creating a session.
-// Used by the OPDS Basic Auth middleware, which is stateless per-request.
+// Login builds on it, and the OPDS Basic Auth middleware, which is stateless
+// per-request, uses it as it is. ErrAccountNotActive when the password is
+// right and the account is not to be used.
 func (s *AuthService) Verify(ctx context.Context, email, password string) (model.User, error) {
 	u, err := s.users.GetByEmail(ctx, email)
 	if err != nil {
@@ -87,15 +83,26 @@ func (s *AuthService) Verify(ctx context.Context, email, password string) (model
 	if err := auth.VerifyPassword(u.PasswordHash, password); err != nil {
 		return model.User{}, ErrInvalidCredentials
 	}
+	if !u.Active() {
+		return model.User{}, ErrAccountNotActive
+	}
+	// Fire-and-forget last-seen update.
 	_ = s.users.TouchLastSeen(ctx, u.ID, time.Now())
 	return u, nil
 }
 
 // UserBySession validates the session and returns the associated user. It
-// also slides the session forward (last_used_at = now()).
+// also slides the session forward (last_used_at = now()). A session whose user
+// is no longer active is gone, whenever it was issued: repo.ErrNotFound.
 func (s *AuthService) UserBySession(ctx context.Context, sessionID string) (model.User, error) {
 	_, u, err := s.sessions.GetActive(ctx, sessionID)
-	return u, err
+	if err != nil {
+		return model.User{}, err
+	}
+	if !u.Active() {
+		return model.User{}, repo.ErrNotFound
+	}
+	return u, nil
 }
 
 // SignupEnabled reports whether /signup should accept submissions: true when
@@ -357,13 +364,16 @@ func (s *AuthService) ApproveUser(ctx context.Context, callerID, targetID string
 	return u, nil
 }
 
-// DenyUser flips a pending user to denied. Idempotent. Refuses to deny
-// the caller's own row or the last remaining admin.
+// DenyUser shuts a user out, whether they were pending or active, and ends
+// their sessions, so that approving them again later does not bring old ones
+// back. Idempotent. Refuses to deny the caller's own row or the last remaining
+// admin.
 func (s *AuthService) DenyUser(ctx context.Context, callerID, targetID string) (model.User, error) {
 	changed, err := denyUser(ctx, s.users, callerID, targetID)
 	if err != nil {
 		return model.User{}, err
 	}
+	evictSessions(ctx, s.sessions, targetID, "account denied")
 	u, err := s.users.GetByID(ctx, targetID)
 	if err != nil {
 		return model.User{}, err

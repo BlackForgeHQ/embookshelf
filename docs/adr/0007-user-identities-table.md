@@ -91,6 +91,11 @@ Neutral:
 - Auto-link semantics (login-time email match, gated by
   `AllowLocalAccountLinking`) are preserved unchanged, only ported
   to the new table. See CONTEXT.md → "Auto-link".
+  Amended 2026-12-27: the match now needs the provider to vouch for the
+  email (`email_verified: true`). The claim was documented as checked
+  and was never read, so a provider that lets people type in an address
+  could open anybody's account. Identities already linked are not
+  affected; they match by issuer and subject.
 
 ## Alternatives considered
 
