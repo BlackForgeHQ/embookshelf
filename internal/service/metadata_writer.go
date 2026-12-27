@@ -45,7 +45,7 @@ const (
 // Where the book lives is not written here: that is the FolderRenamer's,
 // through FileRepo.Move.
 type BookMetadataWriter interface {
-	UpdateMetadata(ctx context.Context, b model.Book) error
+	UpdateMetadata(ctx context.Context, id string, edit func(*model.Book)) (model.Book, error)
 }
 
 // Renamer is the pipeline's view of the folder-rename module: one call
@@ -94,6 +94,8 @@ type MetadataWriterDeps struct {
 // telemetry / audit may consume them later. Callers that don't need them
 // can discard — discarding facts loses nothing a user is waiting for.
 type Outcome struct {
+	// Book is the book as the DB step left it.
+	Book model.Book
 	// InFileWritten is true when the in-file embedded write step
 	// completed successfully (Embed + Put both ok). Drives
 	// SidecarMode per ADR-0001's "inFileWritten == false → full
@@ -310,8 +312,9 @@ func NewMetadataWriter(deps MetadataWriterDeps) *MetadataWriter {
 	return &MetadataWriter{deps: deps}
 }
 
-// Write persists the book's edited metadata per the plan returned by
-// DecideEffects.
+// Write changes a book's metadata and persists it per the plan returned by
+// DecideEffects. edit is applied to the row as it is at that moment, locks
+// included, so nothing it does not touch can be undone by it.
 //
 // Only the DB step fails the call outright. The later steps are
 // best-effort, but "best-effort" is not "unreported": when one of them
@@ -331,19 +334,20 @@ func NewMetadataWriter(deps MetadataWriterDeps) *MetadataWriter {
 // whether the in-file write landed (ADR-0001's "inFileWritten == false →
 // full mirror"). The module doc above this type, and CONTEXT.md, both
 // used to give the order as DB → sidecar → embed, which cannot work.
-func (w *MetadataWriter) Write(ctx context.Context, b model.Book, trigger Trigger) (Outcome, error) {
+func (w *MetadataWriter) Write(ctx context.Context, bookID string, edit func(*model.Book), trigger Trigger) (Outcome, error) {
 	if w.deps.Books == nil {
 		return Outcome{}, errors.New("metadata writer: no book repo configured")
 	}
 
-	if err := w.deps.Books.UpdateMetadata(ctx, b); err != nil {
+	b, err := w.deps.Books.UpdateMetadata(ctx, bookID, edit)
+	if err != nil {
 		return Outcome{}, fmt.Errorf("metadata writer: db: %w", err)
 	}
 
 	handle := w.lookupHandle(ctx, b)
 	folderChanged, oldFolder, newFolder := w.folderDelta(b)
 	eff := DecideEffects(trigger, handle, folderChanged)
-	out := Outcome{}
+	out := Outcome{Book: b}
 	deg := newDegraded(degradeWritten)
 
 	if eff.InFile && w.deps.Dispatch != nil {

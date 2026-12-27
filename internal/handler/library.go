@@ -315,17 +315,14 @@ type progressPayload struct {
 // DTO so the caller can skip a follow-up GET.
 func (h *Handler) BookPatch(c *gin.Context, s bookScope) {
 	userID, id := s.UserID, s.Book.ID
-	current := s.Book
 
 	var patch bookPatch
 	if !bindJSON(c, &patch) {
 		return
 	}
-	patch.toDomain().Apply(&current)
-
 	// The write's result goes to the seam whole — degraded or not, fatal
 	// or not. This endpoint has nothing left to decide about it.
-	h.writeBookDetail(c, userID, id, h.lib.UpdateBookMetadata(c.Request.Context(), current))
+	h.writeBookDetail(c, userID, id, h.lib.UpdateBookMetadata(c.Request.Context(), id, patch.toDomain().Apply))
 }
 
 // BookProgressUpdate stores the current user's reading progress + resume

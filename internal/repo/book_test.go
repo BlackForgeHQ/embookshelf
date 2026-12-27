@@ -285,9 +285,11 @@ func TestBookRepo_UpdateMetadataWritesEveryFieldToItsOwnColumn(t *testing.T) {
 		Tags: false, Pages: true, Cover: false,
 	}
 
-	if err := br.UpdateMetadata(ctx, updated); err != nil {
+	written, err := br.UpdateMetadata(ctx, created.ID, func(b *model.Book) { *b = updated })
+	if err != nil {
 		t.Fatalf("UpdateMetadata: %v", err)
 	}
+	assertDistinctFields(t, written, updated)
 
 	got, err := br.GetByID(ctx, "", created.ID)
 	if err != nil {
@@ -295,6 +297,48 @@ func TestBookRepo_UpdateMetadataWritesEveryFieldToItsOwnColumn(t *testing.T) {
 	}
 	assertDistinctFields(t, got, updated)
 	assertLocks(t, got.Locks, updated.Locks)
+}
+
+// Two edits of one book at the same time both count: each changes the row
+// the other left, not the one it read.
+func TestBookRepo_ConcurrentEditsKeepEachOthersFields(t *testing.T) {
+	d := repotest.New(t)
+	br := repo.NewBookRepo(d)
+	ctx := context.Background()
+	lib, err := repo.NewLibraryRepo(d).CreateLibrary(ctx, "Race", "race", "/tmp/race", nil)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	book, err := br.Create(ctx, model.Book{LibraryID: lib.ID, Title: "Before"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	second := make(chan error, 1)
+	if _, err := br.UpdateMetadata(ctx, book.ID, func(b *model.Book) {
+		go func() {
+			_, err := br.UpdateMetadata(ctx, book.ID, func(b *model.Book) { b.Publisher = "Second" })
+			second <- err
+		}()
+		time.Sleep(50 * time.Millisecond) // long enough for it to have read the old row
+		b.Title, b.Locks.Title = "First", true
+	}); err != nil {
+		t.Fatalf("first edit: %v", err)
+	}
+	if err := <-second; err != nil {
+		t.Fatalf("second edit: %v", err)
+	}
+	got, err := br.GetByID(ctx, "", book.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if got.Title != "First" || !got.Locks.Title || got.Publisher != "Second" {
+		t.Errorf("title %q locked %v publisher %q, want both edits", got.Title, got.Locks.Title, got.Publisher)
+	}
+
+	if _, err := br.UpdateMetadata(ctx, "00000000-0000-0000-0000-000000000000", func(*model.Book) {}); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("editing a book that is gone = %v, want ErrNotFound", err)
+	}
 }
 
 // ISBN and ISBN10 are adjacent, same-typed and semantically confusable —

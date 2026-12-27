@@ -70,7 +70,7 @@ func TestMetadataWriterReportsSidecarFailure(t *testing.T) {
 	side := &recordingSidecarWriter{err: errStepFailed}
 	mw := newDegradedWriter(t, books, side, nil)
 
-	out, err := mw.Write(context.Background(), degradedBook(), TriggerManualEdit)
+	out, err := mw.Write(context.Background(), "b1", become(degradedBook()), TriggerManualEdit)
 	deg := degradeOf(t, "Write — the DB write succeeded", err)
 	if out.SidecarWritten {
 		t.Error("Outcome.SidecarWritten is true despite the write failing")
@@ -89,7 +89,7 @@ func TestMetadataWriterSidecarModeReflectsReality(t *testing.T) {
 	side := &recordingSidecarWriter{err: errStepFailed}
 	mw := newDegradedWriter(t, books, side, nil)
 
-	out, _ := mw.Write(context.Background(), degradedBook(), TriggerManualEdit)
+	out, _ := mw.Write(context.Background(), "b1", become(degradedBook()), TriggerManualEdit)
 	if out.SidecarMode != "" {
 		t.Fatalf("SidecarMode = %q after a failed write, want empty", out.SidecarMode)
 	}
@@ -102,7 +102,7 @@ func TestMetadataWriterSidecarSuccessIsNotDegraded(t *testing.T) {
 
 	// The nil check is the assertion: a clean write is the only thing that
 	// returns one, so there is no separate "not degraded" question to ask.
-	out, err := mw.Write(context.Background(), degradedBook(), TriggerManualEdit)
+	out, err := mw.Write(context.Background(), "b1", become(degradedBook()), TriggerManualEdit)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestMetadataWriterDBFailureStillErrors(t *testing.T) {
 	books := &fakeBookWriter{err: errStepFailed}
 	mw := newDegradedWriter(t, books, &recordingSidecarWriter{}, nil)
 
-	if _, err := mw.Write(context.Background(), degradedBook(), TriggerManualEdit); err == nil {
+	if _, err := mw.Write(context.Background(), "b1", become(degradedBook()), TriggerManualEdit); err == nil {
 		t.Fatal("Write returned nil despite the DB write failing")
 	}
 }
@@ -132,7 +132,7 @@ func TestMetadataWriterWarningsNameTheStep(t *testing.T) {
 	side := &recordingSidecarWriter{err: errStepFailed}
 	mw := newDegradedWriter(t, books, side, nil)
 
-	_, err := mw.Write(context.Background(), degradedBook(), TriggerManualEdit)
+	_, err := mw.Write(context.Background(), "b1", become(degradedBook()), TriggerManualEdit)
 	warns := degradeOf(t, "Write", err).Warnings()
 	if len(warns) != 1 {
 		t.Fatalf("warnings = %v, want exactly one", warns)
@@ -155,7 +155,7 @@ func TestMetadataWriterReportsInFileFailure(t *testing.T) {
 
 	book := degradedBook()
 	book.Format = "EPUB"
-	out, err := mw.Write(context.Background(), book, TriggerManualEdit)
+	out, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit)
 	deg := degradeOf(t, "Write — the DB write succeeded", err)
 	if out.InFileWritten {
 		t.Error("InFileWritten is true after the embed failed")
@@ -179,7 +179,7 @@ func TestMetadataWriterUnsupportedFormatIsNotDegraded(t *testing.T) {
 	side := &recordingSidecarWriter{}
 	mw := newDegradedWriter(t, books, side, nil) // dispatch refuses
 
-	if _, err := mw.Write(context.Background(), degradedBook(), TriggerManualEdit); err != nil {
+	if _, err := mw.Write(context.Background(), "b1", become(degradedBook()), TriggerManualEdit); err != nil {
 		t.Fatalf("an unsupported format was reported as degraded: %v", err)
 	}
 }
@@ -201,7 +201,7 @@ func TestUpdateBookMetadataReportsTheDegradeOnItsError(t *testing.T) {
 	svc := NewLibraryService(nil, nil, LibraryServiceDeps{}, mw)
 
 	deg := degradeOf(t, "UpdateBookMetadata — the DB write succeeded",
-		svc.UpdateBookMetadata(context.Background(), degradedBook()))
+		svc.UpdateBookMetadata(context.Background(), "b1", become(degradedBook())))
 	if deg == nil {
 		t.Fatal("a failed sidecar write returned a nil error — the caller reads that as a clean save")
 	}
@@ -213,7 +213,7 @@ func TestApplyMatchReportsTheDegradeOnItsError(t *testing.T) {
 	mw, _ := newPipelineWriter(t, books, &recordingSidecarWriter{err: errStepFailed}, nil)
 	svc := NewEnrichmentService(nil, newFakeProviderSettings(), books, &fakeCoverStore{}, mw)
 
-	got, err := svc.ApplyMatch(context.Background(), degradedBook(),
+	got, err := applyTo(svc, degradedBook(),
 		provider.Match{Title: "Provider Title"}, ApplyOptions{}, TriggerApplyEnrichment)
 	deg := degradeOf(t, "ApplyMatch — the DB write succeeded", err)
 	if got.Title != "Provider Title" {
@@ -233,7 +233,7 @@ func TestApplyMatchAutoEnrichmentIsNeverDegraded(t *testing.T) {
 	mw, _ := newPipelineWriter(t, books, &recordingSidecarWriter{err: errStepFailed}, nil)
 	svc := NewEnrichmentService(nil, newFakeProviderSettings(), books, &fakeCoverStore{}, mw)
 
-	if _, err := svc.ApplyMatch(context.Background(), degradedBook(),
+	if _, err := applyTo(svc, degradedBook(),
 		provider.Match{Title: "Provider Title"}, ApplyOptions{}, TriggerAutoEnrichment); err != nil {
 		t.Fatalf("auto-enrichment reported a write step it never attempted: %v", err)
 	}

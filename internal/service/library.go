@@ -268,13 +268,13 @@ func slugify(name string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// UpdateBookMetadata persists an edit. A nil error means the whole plan
+// UpdateBookMetadata applies an edit to a book. A nil error means the whole plan
 // landed: the books row, and the sidecar and in-file copies the trigger
 // asked for. A *Degraded means the row landed and a copy did not, which
 // is the user's business — see Degraded. The write pipeline's own facts
 // (Outcome) have no caller on this path and are not passed on.
-func (s *LibraryService) UpdateBookMetadata(ctx context.Context, b model.Book) error {
-	_, err := s.writer.Write(ctx, b, TriggerManualEdit)
+func (s *LibraryService) UpdateBookMetadata(ctx context.Context, bookID string, edit func(*model.Book)) error {
+	_, err := s.writer.Write(ctx, bookID, edit, TriggerManualEdit)
 	return err
 }
 

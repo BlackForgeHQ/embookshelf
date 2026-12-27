@@ -73,7 +73,7 @@ func TestApplyMatchOnlyEmptyLeavesLocksAlone(t *testing.T) {
 		Genres: []string{"Local Genre"},
 	}
 
-	if _, err := svc.ApplyMatch(context.Background(), book, fullMatch,
+	if _, err := applyTo(svc, book, fullMatch,
 		ApplyOptions{OnlyEmpty: true}, TriggerAutoEnrichment); err != nil {
 		t.Fatalf("ApplyMatch: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestApplyMatchOnlyEmptyPreservesUserLocks(t *testing.T) {
 		Locks: model.BookLocks{Publisher: true},
 	}
 
-	if _, err := svc.ApplyMatch(context.Background(), book, fullMatch,
+	if _, err := applyTo(svc, book, fullMatch,
 		ApplyOptions{OnlyEmpty: true}, TriggerAutoEnrichment); err != nil {
 		t.Fatalf("ApplyMatch: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestApplyMatchOnlyEmptyFillsBlanksOnly(t *testing.T) {
 		Author: "Local Author",
 	}
 
-	if _, err := svc.ApplyMatch(context.Background(), book, fullMatch,
+	if _, err := applyTo(svc, book, fullMatch,
 		ApplyOptions{OnlyEmpty: true}, TriggerAutoEnrichment); err != nil {
 		t.Fatalf("ApplyMatch: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestApplyMatchOnlyEmptySkipsPopulatedSlices(t *testing.T) {
 	svc, store := applyHarness(t)
 	book := model.Book{ID: "b1", Genres: []string{"Local Genre"}}
 
-	if _, err := svc.ApplyMatch(context.Background(), book, fullMatch,
+	if _, err := applyTo(svc, book, fullMatch,
 		ApplyOptions{OnlyEmpty: true, MergeCategories: true}, TriggerAutoEnrichment); err != nil {
 		t.Fatalf("ApplyMatch: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestApplyMatchOnlyEmptyFillsEmptySlices(t *testing.T) {
 	svc, store := applyHarness(t)
 	book := model.Book{ID: "b1"}
 
-	if _, err := svc.ApplyMatch(context.Background(), book, fullMatch,
+	if _, err := applyTo(svc, book, fullMatch,
 		ApplyOptions{OnlyEmpty: true}, TriggerAutoEnrichment); err != nil {
 		t.Fatalf("ApplyMatch: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestApplyMatchOnlyEmptyYearAndISBN(t *testing.T) {
 	svc, store := applyHarness(t)
 	book := model.Book{ID: "b1", Year: 1965, ISBN: "9780441013593"}
 
-	if _, err := svc.ApplyMatch(context.Background(), book,
+	if _, err := applyTo(svc, book,
 		provider.Match{Year: 1999, ISBN: "9999999999999"},
 		ApplyOptions{OnlyEmpty: true}, TriggerAutoEnrichment); err != nil {
 		t.Fatalf("ApplyMatch: %v", err)
@@ -204,7 +204,7 @@ func TestApplyMatchWithoutOnlyEmptyOverwrites(t *testing.T) {
 	svc, store := applyHarness(t)
 	book := model.Book{ID: "b1", Title: "Local Title", Author: "Local Author"}
 
-	if _, err := svc.ApplyMatch(context.Background(), book, fullMatch,
+	if _, err := applyTo(svc, book, fullMatch,
 		ApplyOptions{}, TriggerApplyEnrichment); err != nil {
 		t.Fatalf("ApplyMatch: %v", err)
 	}
@@ -266,7 +266,7 @@ func TestAutoEnrichNeverPersistsLocks(t *testing.T) {
 		Genres:      []string{"Local Genre"},
 	}
 
-	applied, err := svc.AutoEnrich(context.Background(), book)
+	applied, err := autoEnrich(svc, books, book)
 	if err != nil {
 		t.Fatalf("AutoEnrich: %v", err)
 	}
@@ -280,6 +280,34 @@ func TestAutoEnrichNeverPersistsLocks(t *testing.T) {
 	}
 }
 
+// autoEnrich runs AutoEnrich with the row still as the job read it.
+func autoEnrich(svc *EnrichmentService, books *fakeBookStore, book model.Book) (bool, error) {
+	books.live = book
+	return svc.AutoEnrich(context.Background(), book)
+}
+
+// The providers take seconds to answer. What the user typed and locked in
+// the meantime is theirs; only what is still blank gets filled.
+func TestAutoEnrichLeavesWhatTheUserTypedMeanwhile(t *testing.T) {
+	svc, books := autoEnrichHarness(t)
+	read := model.Book{ID: "b1", Title: "scan_0042"}
+	books.live = model.Book{
+		ID: "b1", Title: "The User's Title", Publisher: "The User's Publisher",
+		Locks: model.BookLocks{Title: true},
+	}
+
+	if _, err := svc.AutoEnrich(context.Background(), read); err != nil {
+		t.Fatalf("AutoEnrich: %v", err)
+	}
+	got := sole(t, books)
+	if got.Title != "The User's Title" || !got.Locks.Title || got.Publisher != "The User's Publisher" {
+		t.Errorf("title %q locked %v publisher %q, want what the user left", got.Title, got.Locks.Title, got.Publisher)
+	}
+	if got.Description == "" {
+		t.Error("the blank description was not filled")
+	}
+}
+
 // TestAutoEnrichKeepsPopulatedFields — the empty-only policy still holds
 // now that it is carried by OnlyEmpty rather than a lock overlay.
 func TestAutoEnrichKeepsPopulatedFields(t *testing.T) {
@@ -290,7 +318,7 @@ func TestAutoEnrichKeepsPopulatedFields(t *testing.T) {
 		Author: "Local Author",
 	}
 
-	if _, err := svc.AutoEnrich(context.Background(), book); err != nil {
+	if _, err := autoEnrich(svc, books, book); err != nil {
 		t.Fatalf("AutoEnrich: %v", err)
 	}
 
@@ -317,7 +345,7 @@ func TestAutoEnrichHonoursExistingLocks(t *testing.T) {
 		Locks: model.BookLocks{Publisher: true},
 	}
 
-	if _, err := svc.AutoEnrich(context.Background(), book); err != nil {
+	if _, err := autoEnrich(svc, books, book); err != nil {
 		t.Fatalf("AutoEnrich: %v", err)
 	}
 
@@ -353,7 +381,7 @@ func TestApplyMatchRunsTheWriteBackPipeline(t *testing.T) {
 	svc := NewEnrichmentService(nil, newFakeProviderSettings(), books, &fakeCoverStore{}, writer)
 
 	book := model.Book{ID: "b1", LibraryID: "lib1", Path: "books/x.epub", Format: "EPUB"}
-	if _, err := svc.ApplyMatch(ctx, book, fullMatch, ApplyOptions{}, TriggerApplyEnrichment); err != nil {
+	if _, err := applyTo(svc, book, fullMatch, ApplyOptions{}, TriggerApplyEnrichment); err != nil {
 		t.Fatalf("ApplyMatch: %v", err)
 	}
 

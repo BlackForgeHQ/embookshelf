@@ -82,6 +82,7 @@ func (f *fakeProviderSettings) RecordError(_ context.Context, id, msg string) er
 }
 
 type fakeBookStore struct {
+	live      model.Book // the row an edit finds
 	updated   []model.Book
 	coverMime string
 	coverHash []byte
@@ -93,12 +94,21 @@ type fakeBookStore struct {
 // through. That is deliberate: assertions on f.updated observe the DB
 // step of the real pipeline, not a direct repo call that only ever
 // existed in tests.
-func (f *fakeBookStore) UpdateMetadata(_ context.Context, b model.Book) error {
+func (f *fakeBookStore) UpdateMetadata(_ context.Context, id string, edit func(*model.Book)) (model.Book, error) {
 	if f.updateErr != nil {
-		return f.updateErr
+		return model.Book{}, f.updateErr
 	}
+	b := f.live
+	b.ID = id
+	edit(&b)
 	f.updated = append(f.updated, b)
-	return nil
+	return b, nil
+}
+
+// applyTo runs ApplyMatch with book as the row it finds.
+func applyTo(svc *EnrichmentService, book model.Book, m provider.Match, opts ApplyOptions, trigger Trigger) (model.Book, error) {
+	svc.books.(*fakeBookStore).live = book
+	return svc.ApplyMatch(context.Background(), book.ID, m, opts, trigger)
 }
 func (f *fakeBookStore) SetCover(_ context.Context, _ string, _ bool, mime string) error {
 	f.coverMime = mime
@@ -165,7 +175,7 @@ func TestApplyMatchFillsUnlockedFields(t *testing.T) {
 	t.Parallel()
 	svc, books, _ := newEnrichForTest(t)
 
-	got, err := svc.ApplyMatch(context.Background(),
+	got, err := applyTo(svc,
 		model.Book{ID: "b1", Title: "old"},
 		provider.Match{
 			Title:       "Deep Work",
@@ -203,7 +213,7 @@ func TestApplyMatchRespectsLocks(t *testing.T) {
 	book.Locks.Title = true
 	book.Locks.Author = true
 
-	got, err := svc.ApplyMatch(context.Background(), book,
+	got, err := applyTo(svc, book,
 		provider.Match{Title: "Overwrite", Authors: []string{"Someone"}},
 		ApplyOptions{}, TriggerManualEdit)
 	if err != nil {
@@ -245,7 +255,7 @@ func TestApplyMatchRoutesISBNByDigitCount(t *testing.T) {
 			book.Locks.ISBN = tc.lockISBN
 			book.Locks.ISBN10 = tc.lockISBN10
 
-			got, err := svc.ApplyMatch(context.Background(), book,
+			got, err := applyTo(svc, book,
 				provider.Match{ISBN: tc.isbn}, ApplyOptions{}, TriggerManualEdit)
 			if err != nil {
 				t.Fatalf("ApplyMatch: %v", err)
@@ -266,7 +276,7 @@ func TestApplyMatchMergesOrReplacesCategories(t *testing.T) {
 	t.Run("replace by default", func(t *testing.T) {
 		t.Parallel()
 		svc, _, _ := newEnrichForTest(t)
-		got, err := svc.ApplyMatch(context.Background(),
+		got, err := applyTo(svc,
 			model.Book{ID: "b1", Genres: []string{"Existing"}},
 			provider.Match{Categories: []string{"Productivity"}},
 			ApplyOptions{}, TriggerManualEdit)
@@ -281,7 +291,7 @@ func TestApplyMatchMergesOrReplacesCategories(t *testing.T) {
 	t.Run("union when MergeCategories", func(t *testing.T) {
 		t.Parallel()
 		svc, _, _ := newEnrichForTest(t)
-		got, err := svc.ApplyMatch(context.Background(),
+		got, err := applyTo(svc,
 			model.Book{ID: "b1", Genres: []string{"Existing"}},
 			provider.Match{Categories: []string{"Productivity"}},
 			ApplyOptions{MergeCategories: true}, TriggerManualEdit)
@@ -302,7 +312,7 @@ func TestApplyMatchPropagatesWriteFailure(t *testing.T) {
 	writer, _ := newPipelineWriter(t, books, &recordingSidecarWriter{}, nil)
 	svc := NewEnrichmentService(nil, newFakeProviderSettings(), books, &fakeCoverStore{}, writer)
 
-	if _, err := svc.ApplyMatch(context.Background(), model.Book{ID: "b1"},
+	if _, err := applyTo(svc, model.Book{ID: "b1"},
 		provider.Match{Title: "x"}, ApplyOptions{}, TriggerManualEdit); err == nil {
 		t.Fatal("want the write error surfaced, got nil")
 	}

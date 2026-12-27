@@ -430,12 +430,31 @@ var bookUpdateMetadataQuery, bookUpdateMetadataArgs = func() (string, []func(*mo
 	return q, args
 }()
 
-// UpdateMetadata applies the user-editable metadata fields for a book,
-// including the per-field lock flags. Manual edits (PATCH /books/:id)
-// flow through here; the apply-metadata path (PUT /books/:id/metadata)
-// also writes via this method after the service has filtered locked
-// fields out of the candidate.
-func (r *BookRepo) UpdateMetadata(ctx context.Context, b model.Book) error {
+// UpdateMetadata changes the user-editable metadata of a book, the per-field
+// lock flags included, and returns the book as written.
+//
+// edit runs on the row as it is now, held until the write lands. The caller
+// says what to change and never what the rest is: an edit computed on a book
+// read earlier wrote back every column, and with them whatever somebody had
+// changed or locked in between.
+func (r *BookRepo) UpdateMetadata(ctx context.Context, id string, edit func(*model.Book)) (model.Book, error) {
+	tx, err := r.db.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return model.Book{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	q := `SELECT ` + bookCols + ` ` + bookFromPG + `
+		WHERE b.id = $2 AND b.deleted_at IS NULL
+		FOR UPDATE OF b`
+	b, err := scanBook(tx.QueryRowContext(ctx, q, "", id))
+	if err != nil {
+		if dberr.IsNotFound(err) {
+			return model.Book{}, ErrNotFound
+		}
+		return model.Book{}, err
+	}
+	edit(&b)
 	if b.Genres == nil {
 		b.Genres = []string{}
 	}
@@ -445,8 +464,10 @@ func (r *BookRepo) UpdateMetadata(ctx context.Context, b model.Book) error {
 	if b.Tags == nil {
 		b.Tags = []string{}
 	}
-
-	return execOne(ctx, r.db.SQL, bookUpdateMetadataQuery, append(bind(bookUpdateMetadataArgs, &b), b.ID)...)
+	if err := execOne(ctx, tx, bookUpdateMetadataQuery, append(bind(bookUpdateMetadataArgs, &b), id)...); err != nil {
+		return model.Book{}, err
+	}
+	return b, tx.Commit()
 }
 
 // UpdateAudio writes the audiobook-specific metadata fields onto an

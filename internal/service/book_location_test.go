@@ -147,9 +147,7 @@ func (m *movedBook) derive(kind DerivedKind, content string) DerivedRecord {
 
 func (m *movedBook) retitle(title string) {
 	m.t.Helper()
-	b := m.book()
-	b.Title = title
-	if err := m.svc.UpdateBookMetadata(context.Background(), b); err != nil {
+	if err := m.svc.UpdateBookMetadata(context.Background(), m.id, func(b *model.Book) { b.Title = title }); err != nil {
 		m.t.Fatalf("UpdateBookMetadata: %v", err)
 	}
 }
@@ -445,7 +443,7 @@ func TestEachLooseBookKeepsItsOwnSidecar(t *testing.T) {
 	writer := NewMetadataWriter(MetadataWriterDeps{Books: m.books, LibStore: m.libs, Sidecar: sidecar.NewWriter()})
 	a, b := m.addLoose("First", "X", "MOBI", "a.mobi"), m.addLoose("Second", "Y", "MOBI", "b.mobi")
 	for _, book := range []model.Book{a, b} {
-		if _, err := writer.Write(ctx, book, TriggerManualEdit); err != nil {
+		if _, err := writer.Write(ctx, book.ID, become(book), TriggerManualEdit); err != nil {
 			t.Fatalf("Write: %v", err)
 		}
 	}
@@ -465,8 +463,7 @@ func TestEachLooseBookKeepsItsOwnSidecar(t *testing.T) {
 
 	// An edit with the renamer gives the book a folder, and the sidecar goes
 	// along under the folder's name for it.
-	b.Title = "Second Edition"
-	if err := m.svc.UpdateBookMetadata(ctx, b); err != nil {
+	if err := m.svc.UpdateBookMetadata(ctx, b.ID, func(b *model.Book) { b.Title = "Second Edition" }); err != nil {
 		t.Fatalf("UpdateBookMetadata: %v", err)
 	}
 	for _, want := range []string{"Y/Second Edition/b.mobi", "Y/Second Edition/metadata.embookshelf.json"} {

@@ -167,13 +167,7 @@ func TestDegradedWriteReachesResponseThroughTheSeam(t *testing.T) {
 	h, bookID := degradedEditHandler(t)
 	ctx := context.Background()
 
-	book, err := h.books.GetByID(ctx, warnTestUserID, bookID)
-	if err != nil {
-		t.Fatalf("load book: %v", err)
-	}
-	book.Title = "Edited Title"
-
-	writeErr := h.lib.UpdateBookMetadata(ctx, book)
+	writeErr := h.lib.UpdateBookMetadata(ctx, bookID, func(b *model.Book) { b.Title = "Edited Title" })
 
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()

@@ -214,8 +214,6 @@ type applyMetadataReq struct {
 // book, respecting per-field locks and optionally unioning categories
 // or pulling the cover.
 func (h *Handler) EnrichApplyMatch(c *gin.Context, s bookScope) {
-	userID, book := s.UserID, s.Book
-
 	var body applyMetadataReq
 	if !bindJSON(c, &body) {
 		return
@@ -236,7 +234,7 @@ func (h *Handler) EnrichApplyMatch(c *gin.Context, s bookScope) {
 		CoverURL:    body.CoverURL,
 	}
 
-	updated, err := h.enrich.ApplyMatch(c.Request.Context(), book, match, service.ApplyOptions{
+	_, err := h.enrich.ApplyMatch(c.Request.Context(), s.Book.ID, match, service.ApplyOptions{
 		MergeCategories: body.MergeCategories,
 		ApplyCover:      body.ApplyCover,
 	}, service.TriggerApplyEnrichment)
@@ -244,9 +242,8 @@ func (h *Handler) EnrichApplyMatch(c *gin.Context, s bookScope) {
 	// The write's result goes to the seam whole: it maps a fatal error to
 	// a status and a degradation to warnings on the 200. The reload it
 	// performs is what picks up the cover flags the cover-from-url import
-	// set after UpdateMetadata returned. On a fatal error updated is the
-	// zero Book and the seam answers from err before it looks at the id.
-	h.writeBookDetail(c, userID, updated.ID, err)
+	// set after the metadata was written.
+	h.writeBookDetail(c, s.UserID, s.Book.ID, err)
 }
 
 // toggleFieldLocksReq flips the lock flag for one or more metadata
@@ -259,7 +256,7 @@ type toggleFieldLocksReq struct {
 // EnrichToggleFieldLocks updates per-field lock flags. Unknown keys are
 // rejected so a typo doesn't silently vanish.
 func (h *Handler) EnrichToggleFieldLocks(c *gin.Context, s bookScope) {
-	userID, id, book := s.UserID, s.Book.ID, s.Book
+	userID, id := s.UserID, s.Book.ID
 
 	var body toggleFieldLocksReq
 	if !bindJSON(c, &body) {
@@ -279,11 +276,12 @@ func (h *Handler) EnrichToggleFieldLocks(c *gin.Context, s bookScope) {
 		}
 		parsed[f] = v
 	}
-	for f, v := range parsed {
-		book.Locks.Set(f, v)
-	}
 
-	h.writeBookDetail(c, userID, id, h.lib.UpdateBookMetadata(c.Request.Context(), book))
+	h.writeBookDetail(c, userID, id, h.lib.UpdateBookMetadata(c.Request.Context(), id, func(b *model.Book) {
+		for f, v := range parsed {
+			b.Locks.Set(f, v)
+		}
+	}))
 }
 
 // isbnLookupReq drives POST /books/metadata/isbn-lookup. Walks enabled

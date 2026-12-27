@@ -22,7 +22,7 @@ Auto-enrichment is the silent path — no user clicked "apply." The local extrac
 _, err := s.ApplyMatch(ctx, book, *match, ApplyOptions{
 	MergeCategories: true,
 	OnlyEmpty:       true,
-	ApplyCover:      !book.Locks.Cover && !book.HasCover,
+	ApplyCover:      true, // under OnlyEmpty: a book with no cover, and no lock on it
 }, TriggerAutoEnrichment)
 ```
 
@@ -56,6 +56,12 @@ clearable per book in the edit UI.
 `AutoEnrich` and the `OnlyEmpty` gate are now covered in
 `internal/service/enrichment_apply_test.go`, including a test that fails if
 the lock overlay is reintroduced.
+
+*Amended:* what is locked and what is empty is asked of the row at the
+moment of the write, held until it lands, and not of the copy the job read
+before it asked the providers. A search takes seconds, and the edit it made
+used to write that whole copy back, over a title the user had typed and
+locked in the meantime.
 
 ### 3. ISBN chain preferred over fan-out
 
