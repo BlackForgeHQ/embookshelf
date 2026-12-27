@@ -77,8 +77,9 @@ func (h *Handler) AnnotationsForBook(c *gin.Context, s bookScope) {
 
 // AnnotationsRecent returns a flat list across every book for the Notebook
 // view. Default cap is 200 rows; `?limit=N` narrows further (clamped
-// server-side). Each row carries its bookId so the client can hydrate
-// the title / author from its cached books list.
+// server-side). The books the notes are on come with them, so a note is
+// named whatever the size of the library. A note whose book is not among
+// them is on a book that has been deleted.
 func (h *Handler) AnnotationsRecent(c *gin.Context, userID string) {
 	limit, _ := strconv.Atoi(c.Query("limit"))
 	list, err := h.annotations.ListRecent(c.Request.Context(), userID, limit)
@@ -87,10 +88,21 @@ func (h *Handler) AnnotationsRecent(c *gin.Context, userID string) {
 		return
 	}
 	out := make([]annotationDTO, 0, len(list))
+	bookIDs := make([]string, 0, len(list))
 	for _, a := range list {
 		out = append(out, toAnnotationDTO(a))
+		bookIDs = append(bookIDs, a.BookID)
 	}
-	c.JSON(http.StatusOK, gin.H{"annotations": out})
+	books, _, err := h.books.Search(c.Request.Context(), userID, "", model.SearchParams{IDs: bookIDs})
+	if err != nil {
+		writeServerError(c, "annotations recent: books", err)
+		return
+	}
+	named := make([]bookDTO, 0, len(books))
+	for _, b := range books {
+		named = append(named, toBookDTO(b))
+	}
+	c.JSON(http.StatusOK, gin.H{"annotations": out, "books": named})
 }
 
 // AnnotationCreate inserts a new annotation for the current user. The

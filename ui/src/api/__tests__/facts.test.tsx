@@ -71,7 +71,7 @@ const reads = {
 }
 type Read = keyof typeof reads
 
-const BOOK: Array<Read> = ["book", "list", "shelf list", "shelves", "stats", "reading stats", "search"]
+const BOOK: Array<Read> = ["book", "list", "shelf list", "shelves", "stats", "reading stats", "search", "notes"]
 const COLLECTION: Array<Read> = [
   "list", "shelf list", "shelves", "libraries", "admin libraries", "stats",
   "reading stats", "search", "summary", "instance panel", "notes", "coverage", "guide estimate",

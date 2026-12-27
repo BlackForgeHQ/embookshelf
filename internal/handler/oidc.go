@@ -6,10 +6,12 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/blackforge/embookshelf/internal/auth"
+	"github.com/blackforge/embookshelf/internal/repo"
 	"github.com/blackforge/embookshelf/internal/service"
 )
 
@@ -71,32 +73,40 @@ func (h *Handler) OIDCLogin(c *gin.Context) {
 // flow) or attaches an identity to the signed-in user (link flow).
 // The state token carries the intent + provider slug; the service
 // dispatches based on those and returns a discriminated outcome.
+//
+// A refusal lands where the browser can read it: the account page when
+// somebody is signed in, the login page otherwise. The login page sends
+// a signed-in visitor home without showing its error.
 func (h *Handler) OIDCCallback(c *gin.Context) {
 	if h.oidc == nil {
 		writeError(c, http.StatusNotFound, "OIDC is not configured")
 		return
 	}
-	if errParam := c.Query("error"); errParam != "" {
-		desc := c.Query("error_description")
-		if desc == "" {
-			desc = errParam
+
+	// The session user, if any, so link-intent flows can verify the
+	// callback fired in the same browser that initiated the link.
+	// Login-intent flows ignore this and always issue a session.
+	var sessionUserID string
+	if u := auth.UserFromContext(c.Request.Context()); u != nil {
+		sessionUserID = u.ID
+	}
+	refuse := func(code string) {
+		if sessionUserID != "" {
+			c.Redirect(http.StatusFound, "/account?error="+url.QueryEscape(code))
+			return
 		}
-		c.Redirect(http.StatusFound, "/login?oidcError="+errParam+"&oidcDesc="+desc)
+		c.Redirect(http.StatusFound, "/login?oidcError="+url.QueryEscape(code))
+	}
+
+	if errParam := c.Query("error"); errParam != "" {
+		refuse(errParam)
 		return
 	}
 	code := c.Query("code")
 	state := c.Query("state")
 	if code == "" || state == "" {
-		c.Redirect(http.StatusFound, "/login?oidcError=invalidRequest")
+		refuse("invalidRequest")
 		return
-	}
-
-	// Pull the current session user (if any) so link-intent flows can
-	// verify the callback fired in the same browser that initiated the
-	// link. Login-intent flows ignore this and always issue a session.
-	var sessionUserID string
-	if u := auth.UserFromContext(c.Request.Context()); u != nil {
-		sessionUserID = u.ID
 	}
 
 	out, err := h.oidc.Exchange(c.Request.Context(), code, state, c.Request.UserAgent(), sessionUserID)
@@ -105,13 +115,13 @@ func (h *Handler) OIDCCallback(c *gin.Context) {
 			c.Redirect(http.StatusFound, "/login/pending")
 			return
 		}
-		// Link-intent errors land back on /account so the panel can
-		// render a toast next to the row the user just touched.
+		// Always the account page, signed in or not: it asks a signed-out
+		// browser to sign in, then says why the link did not finish.
 		if errors.Is(err, service.ErrOIDCLinkUserMismatch) {
 			c.Redirect(http.StatusFound, "/account?error=session_expired")
 			return
 		}
-		c.Redirect(http.StatusFound, "/login?oidcError="+oidcCallbackRefusal(err))
+		refuse(oidcCallbackRefusal(err))
 		return
 	}
 	if out.Intent == service.IntentLink {
@@ -155,6 +165,11 @@ func oidcErrorCode(err error) string {
 		// the login page can name the missing claim and point at the
 		// provider settings instead of telling the operator to try again.
 		return "emailClaimMissing"
+	// The two ways a link is refused. The account page has the words.
+	case errors.Is(err, repo.ErrIdentityForeignUser):
+		return "already_linked_elsewhere"
+	case errors.Is(err, repo.ErrIdentityProviderLinked):
+		return "provider_already_linked"
 	default:
 		return "unknown"
 	}

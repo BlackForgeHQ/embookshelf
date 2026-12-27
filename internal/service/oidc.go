@@ -226,22 +226,6 @@ func (s *OIDCService) publicProviders(ctx context.Context) ([]PublicProvider, er
 	return out, nil
 }
 
-// ValidateForceOnlyTransition refuses to enable force-only mode when no
-// provider is enabled — admins would otherwise lock themselves out.
-func (s *OIDCService) ValidateForceOnlyTransition(ctx context.Context, next bool) error {
-	if !next {
-		return nil
-	}
-	ps, err := s.publicProviders(ctx)
-	if err != nil {
-		return err
-	}
-	if len(ps) == 0 {
-		return ErrOIDCForceOnlyBlocked
-	}
-	return nil
-}
-
 // Invalidate drops the generic-OIDC discovery cache. Settings handlers
 // call this after saving so admins don't have to wait for a TTL.
 func (s *OIDCService) Invalidate() {

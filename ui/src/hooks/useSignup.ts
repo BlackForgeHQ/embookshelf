@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 
-import { meQueryKey, signup } from "@/api/auth"
+import { signedIn, signup } from "@/api/auth"
 import { useAppRouter } from "@/lib/navigation"
 
 // useSignup wraps the signup API call with the standard side effects:
@@ -13,7 +13,7 @@ export function useSignup(target: string) {
     mutationFn: (input: { email: string; name: string; password: string }) =>
       signup(input.email, input.name, input.password),
     onSuccess: (user) => {
-      queryClient.setQueryData(meQueryKey, user)
+      signedIn(queryClient, user)
       router.replace(target)
     },
   })

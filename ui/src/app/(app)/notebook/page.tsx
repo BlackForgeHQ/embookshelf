@@ -1,17 +1,12 @@
 "use client"
 
-import { useMemo } from "react"
-import { useQueries } from "@tanstack/react-query"
-
-import type { Book } from "@/api/books"
 import {
   annotationKind,
   deleteAnnotation,
   recentAnnotationsQuery,
 } from "@/api/annotations"
-import { booksQuery } from "@/api/books"
 import { useApiMutation } from "@/api/mutation"
-import { apiQueryOptions } from "@/api/query"
+import { useApiQuery } from "@/api/query"
 import { locatorLabel } from "@/lib/locator"
 import { Cover } from "@/components/Cover"
 import { Icon } from "@/components/Icon"
@@ -24,26 +19,11 @@ export default function Notebook() {
   const router = useAppRouter()
   const openBook = (id: string) => router.push(paths.book(id))
 
-  // One request for annotations + one request for the books list so each
-  // row can render its cover + title. We cap the books list at whatever
-  // the server returns (currently 500) — more than enough for a single
-  // user's annotated collection.
-  const [annotations, books] = useQueries({
-    queries: [
-      apiQueryOptions(recentAnnotationsQuery()),
-      apiQueryOptions(booksQuery()),
-    ],
-  })
-
-  const bookIndex = useMemo(() => {
-    const map = new Map<string, Book>()
-    for (const b of books.data?.books ?? []) map.set(b.id, b)
-    return map
-  }, [books.data])
-
+  const annotations = useApiQuery(recentAnnotationsQuery())
   const deleteMut = useApiMutation(deleteAnnotation)
 
-  const rows = annotations.data ?? []
+  const rows = annotations.data?.annotations ?? []
+  const bookIndex = new Map(annotations.data?.books.map((b) => [b.id, b]))
 
   return (
     <div className="fade-in">

@@ -9,6 +9,7 @@ import (
 
 	"github.com/blackforge/embookshelf/internal/fileproc"
 	"github.com/blackforge/embookshelf/internal/model"
+	"github.com/blackforge/embookshelf/internal/storage"
 )
 
 // The planner and the segment worker split the same book hours apart. One
@@ -56,7 +57,12 @@ func TestSegmentBookFallsBackToTheDefaultCap(t *testing.T) {
 
 func planFor(t *testing.T, text string, maxChars int) []fileproc.Segment {
 	t.Helper()
-	segs, err := SegmentBook(context.Background(), buildTestEPUB(t, text), maxChars)
+	return planForSource(t, buildTestEPUB(t, text), maxChars)
+}
+
+func planForSource(t *testing.T, src storage.Source, maxChars int) []fileproc.Segment {
+	t.Helper()
+	segs, err := SegmentBook(context.Background(), src, maxChars)
 	if err != nil {
 		t.Fatalf("SegmentBook: %v", err)
 	}
@@ -120,5 +126,36 @@ func TestSegmentTextAtRefusesASegmentThatNoLongerExists(t *testing.T) {
 
 	if err == nil {
 		t.Fatal("SegmentTextAt accepted a seq the re-extracted book does not have")
+	}
+}
+
+// A run planned before inline tags stopped making spaces has offsets the
+// new reading no longer produces. Its remaining segments still have to be
+// found, or an upgrade fails a narration that is already partly paid for.
+func TestPlannedTextFindsASegmentPlannedWithTheOldSpacing(t *testing.T) {
+	t.Parallel()
+
+	src := buildTestEPUB(t, strings.Repeat("<i>T</i>he end. ", 100))
+	old, err := fileproc.ExtractEPUBSegments(context.Background(), src,
+		fileproc.SegmentOptions{MaxChars: 500, GapAtEveryTag: true})
+	if err != nil {
+		t.Fatalf("ExtractEPUBSegments: %v", err)
+	}
+	for name, segs := range map[string][]fileproc.Segment{
+		"T he end.": old,
+		"The end.":  planForSource(t, src, 500),
+	} {
+		want := segs[1]
+		got, err := PlannedText(context.Background(), src, 500, model.AudiobookSegment{
+			Seq: want.Seq, CharStart: want.CharStart, CharEnd: want.CharEnd,
+		})
+		if err != nil || got != want.Text || !strings.HasPrefix(got, name) {
+			t.Errorf("planned as %q: got %.20q (%v), want %.20q", name, got, err, want.Text)
+		}
+	}
+
+	if _, err := PlannedText(context.Background(), src, 500, model.AudiobookSegment{Seq: 1, CharStart: 3, CharEnd: 9}); err == nil ||
+		!strings.Contains(err.Error(), "changed mid-run") {
+		t.Errorf("err = %v, want a file that really changed refused", err)
 	}
 }

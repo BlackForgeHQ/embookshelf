@@ -12,6 +12,7 @@ import { AppSidebar } from "@/components/Sidebar"
 import { ShelfDraftProvider } from "@/components/ShelfDraftProvider"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { volumes } from "@/lib/format"
 import { paths } from "@/lib/routes"
 import { useAppRouter } from "@/lib/navigation"
 
@@ -112,7 +113,7 @@ function StatusBar() {
 
   const catalog =
     libCount != null && bookCount != null
-      ? `${libCount} ${libCount === 1 ? "library" : "libraries"} · ${bookCount.toLocaleString()} ${bookCount === 1 ? "volume" : "volumes"}`
+      ? `${libCount} ${libCount === 1 ? "library" : "libraries"} · ${volumes(bookCount)}`
       : null
 
   return (

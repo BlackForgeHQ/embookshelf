@@ -362,3 +362,29 @@ func simpleEPUB(t *testing.T, body string) storage.Source {
   <spine><itemref idref="c1"/></spine>
 </package>`, epubFile{"one.xhtml", body})
 }
+
+// TestExtractEPUBTextKeepsWordsWhole — a tag inside a sentence is not a
+// gap in it. Every tag used to become a space, so a drop cap read "T he"
+// and an italic word before a comma read "word ,", in narration as well as
+// in guides and search.
+func TestExtractEPUBTextKeepsWordsWhole(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"drop cap", `<p><span class="cap">T</span>he end.</p>`, "The end."},
+		{"punctuation after emphasis", `<p>He said <em>hello</em>, and <b>left</b>.</p>`, "He said hello, and left."},
+		{"spaces the author wrote", `<p>one <i>two</i> three<i> four</i></p>`, "one two three four"},
+		{"a page anchor inside a word", `<p>exam<a id="p12"/>ple</p>`, "example"},
+		{"space between inline tags", "<p><i>one</i>\n<i>two</i></p>", "one two"},
+		{"blocks stay apart", `<h1>One</h1><p>Two</p><ul><li>a</li><li>b</li></ul>`, "One Two a b"},
+		{"line break", `<p>roses<br/>violets</p>`, "roses violets"},
+		{"table cells", `<table><tr><td>a</td><td>b</td></tr></table>`, "a b"},
+		// Glued on, a note's number reads as part of the word.
+		{"footnote mark", `<p>word<sup>1</sup> next</p>`, "word 1 next"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := ExtractEPUBText(context.Background(), simpleEPUB(t, xhtml(tc.body)), noLimit)
+			if err != nil || got != tc.want {
+				t.Errorf("got %q (%v), want %q", got, err, tc.want)
+			}
+		})
+	}
+}

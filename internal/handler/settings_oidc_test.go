@@ -57,7 +57,7 @@ func newOIDCTestHandler(store *fakeAppSettings, appURL string) (*Handler, *fakeO
 	rows := &fakeOIDCRows{store: store}
 	return &Handler{
 		appSettings:  store,
-		oidcSettings: service.NewOIDCSettingsService(rows, nil),
+		oidcSettings: service.NewOIDCSettingsService(rows),
 		cfg:          config.Config{AppURL: appURL},
 	}, rows
 }

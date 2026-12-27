@@ -66,7 +66,7 @@ Umbrella term for any source of `user_identities` rows: the three OIDC providers
 
 The act of attaching an identity to a user. Two ways it happens:
 
-1. **Panel-driven link**: signed-in user clicks Connect Google in the account panel. Initiated under `/api/v1/account/oidc/link/:slug`. Always explicit, always authed.
+1. **Panel-driven link**: signed-in user clicks Connect Google in the account panel. Initiated under `/api/v1/account/oidc/link/:slug`. Always explicit, always authed. It comes back through the public callback route, which reads the session when there is one (`auth.OptionalAuth`) and refuses a link that returns to a different user. Refusals land on `/account?error=…` while somebody is signed in, because `/login` sends a signed-in browser home without showing them.
 2. **Auto-link** (see below): performed by the login callback.
 
 ### Auto-link
@@ -109,7 +109,7 @@ Reshaped from a struct of funcs to an interface at #258, when the surface grew f
 
 ### Force-only mode
 
-Admin toggle `oidc_force_only_mode` that hides the local-password form on the login page when exactly one OIDC provider is enabled. Does not affect API auth or existing local users. Distinct from `forward_auth.hideLocalLogin` — that one hides the form whenever forward-auth is enabled, regardless of OIDC provider count.
+Admin toggle `oidc_force_only_mode` that hides the local-password form on the login page when exactly one OIDC provider is enabled. Does not affect API auth or existing local users. A settings save that would leave it on with no usable provider is refused, judged by the providers in that save and not the stored ones. Distinct from `forward_auth.hideLocalLogin` — that one hides the form whenever forward-auth is enabled, regardless of OIDC provider count.
 
 ### Forward-auth
 
@@ -240,7 +240,7 @@ Two projections cannot be derived by a loop and are pinned by parity tests inste
 
 `model.editableFields`; the twelve fields of `EditableMetadata` declared once, with `IsZero`, `MergeEditable`, `Book.Editable()` and `Book.ApplyEditable()` derived from it rather than hand-walked. Each entry states how to test the field for empty, how to copy it, and how it projects on and off a `Book`.
 
-Every field projects both ways (`FromBook`, `ToBook`), including the two a Book stores in another shape. `published_date` is text here and a date plus a year on the Book: a full date fills both, "1925" fills the year alone. `isbn` is one value here and two columns there, and `model.RouteISBN` decides which one by length.
+Every field projects both ways (`FromBook`, `ToBook`), including the two a Book stores in another shape. `published_date` is text here and a date plus a year on the Book: a full date fills both, "1925" fills the year alone, and a Book that has only a year writes it back as one. `isbn` is one value here and two columns there, and `model.RouteISBN` decides which one by length.
 
 A staged [[BookDrop]] item and `fileproc.Metadata` embed the struct instead of listing the fields, so what [[Extract]] reads reaches the Book whole. `bookdrop_items` used to hold five of the twelve, and the other seven were read at ingest and lost at [[Approve]].
 
@@ -427,7 +427,7 @@ Routing replaced client-side filtering. `Hub` fanned every event to every subscr
 
 Crash recovery is River's JobRescuer, which reclaims jobs left `running` by a killed process after a timeout (default 1h). The SQLite polling backend that used to sit behind this same interface is gone (ADR-0023).
 
-A work function is `func(ctx, args, jobs.Attempt) error`. The attempt — River's `job.Attempt` / `job.MaxAttempts` as two ints — is the one fact about the job itself that crosses into `internal/task`, and it crosses as a plain value precisely so the River import stays confined: the [[Segment]] worker's durable record depends on whether anything will run again, and handing it the `*river.Job` to answer that would put River in the task tier's imports (ADR-0032). Six of the seven jobs ignore it; the adapter that fills it in is generic, so the seventh needed no new seam.
+A work function is `func(ctx, args, jobs.Attempt) error`. The attempt — River's `job.Attempt` / `job.MaxAttempts` as two ints — is the one fact about the job itself that crosses into `internal/task`, and it crosses as a plain value precisely so the River import stays confined: the [[Segment]] worker's durable record depends on whether anything will run again, and handing it the `*river.Job` to answer that would put River in the task tier's imports (ADR-0032). Most jobs ignore it; the adapter that fills it in is generic, so the ones that do not needed no new seam.
 
 ### Drainer
 
@@ -470,6 +470,8 @@ The worker pipeline that takes a staged file path, computes its hash, dispatches
 `fileproc.openEPUB(src)`; an EPUB's package read once — `container.xml`, the OPF and the directory every href resolves against, with the archive indexed by entry name — and every entry read through one cap. Metadata extraction, flattened text, the outline, [[Segment]] planning and the in-file embed are each a reading of it, so the open, the href rule and the cap have one home instead of four. `spine()` gives the textual documents in reading order, each with its TOC title.
 
 Each spine item says whether it is **front matter** (cover, nav, copyright). Text keeps every item and Segments drop the marked ones, on purpose: a reading guide or an MCP client is served by a table of contents, a narrator is not served by reading one aloud. Two filters over one walk, not two walks — which is what keeps someone from "fixing" the difference.
+
+Text keeps the spacing the author wrote: a tag inside a sentence (`inlineTags`) adds none, the edge of any other element is one space. Every tag used to be a space, so a drop cap read "T he". A [[Segment]] is found again by its character range, so a run planned before that change is re-read the old way (`service.PlannedText`).
 
 The cap is the comic one in kind (`readCappedEntry`): an entry that expands past `epubMaxEntryBytes` is a decompression bomb as far as the reader can tell. An oversized spine document is skipped with a warning, the way a missing one is; an oversized cover leaves the book cover-less; an oversized `container.xml` or OPF fails the open, since nothing can be read without them. Before it, EPUB entries were read with an uncapped `io.ReadAll` while comic entries were capped — and the MCP text tools put that path within reach of any uploaded file.
 
@@ -915,7 +917,7 @@ The admin-invite analogue of a reset token. Stored in `user_invites(token_hash, 
 
 ### Send-to-Kindle
 
-Per-book action that emails the primary file as an attachment to the user's `kindle_email`. Eligible formats: **EPUB and PDF only** (intersection of embookshelf's supported set and Amazon's current ingestion list). 50 MB hard cap, no in-binary conversion, no MOBI/AZW3/CBZ delivery. The button is disabled with a tooltip on every other format. Async via the existing `queue.Client` (`EnqueueSendToKindle`); the worker does `LibraryHandle.For` → `Storage.Open` → re-check format/size → `Sender.Send` → SSE event (`kindle.sent` / `kindle.failed`). Subject = book title, attachment filename = `{Title} - {Author}.{ext}` sanitised, body empty. ADR-0021. **Distinct** from generic email — has attachments, no body templating, format-gated.
+Per-book action that emails the primary file as an attachment to the user's `kindle_email`. Eligible formats: **EPUB and PDF only** (intersection of embookshelf's supported set and Amazon's current ingestion list). 50 MB hard cap, no in-binary conversion, no MOBI/AZW3/CBZ delivery. The button is disabled with a tooltip on every other format. Async via the existing `queue.Client` (`EnqueueSendToKindle`); the worker does `LibraryHandle.For` → `Storage.Open` → re-check format/size → `Sender.Send` → SSE event (`kindle.sent` / `kindle.failed`). One request gets one answer: a failure that may pass is tried four times over about two minutes before `kindle.failed` says so, and asking again while a send is on its way does not mail the book twice (`Exclusive`). Subject = book title, attachment filename = `{Title} - {Author}.{ext}` sanitised, body empty. ADR-0021. **Distinct** from generic email — has attachments, no body templating, format-gated.
 
 ### Kindle email
 

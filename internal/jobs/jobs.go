@@ -152,6 +152,9 @@ type SendToKindleArgs struct {
 // Kind is the stable job name.
 func (SendToKindleArgs) Kind() string { return "kindle.send" }
 
+// Exclusive: a double click must not mail the same book twice.
+func (SendToKindleArgs) Exclusive() {}
+
 // ReadingGuideArgs is the payload for generating one book's guide.
 // BookID only — the worker re-reads the row, so a metadata edit between
 // enqueue and dispatch is reflected rather than baked into the payload.

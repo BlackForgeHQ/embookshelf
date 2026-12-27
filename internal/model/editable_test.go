@@ -101,8 +101,10 @@ func TestApplyEditablePublishedDate(t *testing.T) {
 	}{
 		{"1965-08-01", "1965-08-01", 1965},
 		{"1965-08-01T00:00:00+00:00", "1965-08-01", 1965}, // Calibre's OPF
-		{"1965-08", "", 1965},
-		{"1925", "", 1925},
+		// Only the year is kept, and it goes back out: a sidecar written
+		// without it would lose the year the next time it is read.
+		{"1965-08", "1965", 1965},
+		{"1925", "1925", 1925},
 		{"August 1965", "", 0},
 		{"", "", 0},
 	}

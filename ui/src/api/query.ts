@@ -46,7 +46,7 @@ export type ApiQuery<TData> = {
   fn: () => Promise<TData>
   /**
    * How long a fetched payload counts as fresh. Omitted means the
-   * client-wide default in `router.tsx` — right for anything that a
+   * client-wide default in `app/providers.tsx` — right for anything that a
    * mutation invalidates promptly, wrong for a read that half the app
    * performs on mount.
    */
@@ -91,16 +91,14 @@ export function apiQueryOptions<TData>(
   return {
     queryKey: spec.key,
     queryFn: spec.fn,
-    staleTime: spec.staleTime,
-    gcTime: spec.gcTime,
     // Omitted rather than set to `undefined` when a spec doesn't declare
     // one: react-query's client.defaultQueryOptions spreads these options
-    // last, so an explicit `retry: undefined` here would silently beat a
-    // caller's `QueryClient({ defaultOptions: { queries: { retry: false
-    // } } })` and fall through to react-query's own default of 3 retries
-    // with real backoff delay — invisible in production (the app's
-    // client never sets a client-wide retry) but a query that never
-    // settles inside a test's timeout.
+    // last, so an explicit `undefined` silently beats the client's own
+    // default and falls through to react-query's. For `staleTime` that is
+    // zero, a refetch on every mount; for `retry` it is three tries with
+    // real backoff, which outlasts a test's timeout.
+    ...(spec.staleTime !== undefined ? { staleTime: spec.staleTime } : {}),
+    ...(spec.gcTime !== undefined ? { gcTime: spec.gcTime } : {}),
     ...(spec.retry !== undefined ? { retry: spec.retry } : {}),
     ...opts,
   }

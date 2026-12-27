@@ -1,4 +1,5 @@
 import type { BooksQuery, Library, ShelvesPayload } from "@/api/books"
+import { volumes } from "@/lib/format"
 import type { LibrarySearch } from "@/lib/routes"
 
 /** How many books the library page asks for at a time. */
@@ -73,7 +74,7 @@ function named(
             ? "Shelved, loved, occasionally revisited."
             : within
               ? ""
-              : `${shelf.bookCount} volumes on this shelf.`,
+              : `${volumes(shelf.bookCount)} on this shelf.`,
       icon: shelf.icon,
       empty: {
         title: "An empty shelf.",
@@ -102,7 +103,7 @@ function named(
   if (search.library) {
     return {
       title: library?.name ?? "Library",
-      subtitle: library ? `${library.bookCount} volumes in this library.` : "",
+      subtitle: library ? `${volumes(library.bookCount)} in this library.` : "",
       empty,
     }
   }

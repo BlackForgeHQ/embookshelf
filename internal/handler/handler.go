@@ -355,7 +355,7 @@ func New(p PlatformDeps, l LibraryDeps, d DiscoveryDeps, a AccountDeps, e EmailD
 
 		libStore: opts.LibStore, primaryHash: newPrimaryHash(opts.LibStore),
 		oidc: opts.OIDC, identities: opts.Identities,
-		oidcSettings: newOIDCSettingsService(a.appSettings, opts.OIDC),
+		oidcSettings: newOIDCSettingsService(a.appSettings),
 		covers:       opts.Covers, comics: opts.Comics, queue: opts.Queue,
 		fwdAuthHolder: opts.FwdAuthHolder, fwdAuth: opts.FwdAuth,
 	}
@@ -364,10 +364,10 @@ func New(p PlatformDeps, l LibraryDeps, d DiscoveryDeps, a AccountDeps, e EmailD
 // newAppSettingsStore holds the settings repo behind the handler tier's
 // interface, keeping a missing repo a nil interface.
 //
-// The explicit check is the same trap newOIDCSettingsService documents
-// below: a nil *AppSettingsRepo stored straight into an interface field
-// is not a nil interface, so the `h.appSettings == nil` degrades that
-// answer 503 would sail past their guard and panic instead.
+// The explicit check is needed because a nil *AppSettingsRepo stored
+// straight into an interface field is not a nil interface, so the
+// `h.appSettings == nil` degrades that answer 503 would sail past their
+// guard and panic instead.
 func newAppSettingsStore(r *repo.AppSettingsRepo) appSettingsStore {
 	if r == nil {
 		return nil
@@ -377,22 +377,11 @@ func newAppSettingsStore(r *repo.AppSettingsRepo) appSettingsStore {
 
 // newOIDCSettingsService wires the module that applies an OIDC settings
 // submission, or nothing when there is no settings repo to write to.
-//
-// The guard is passed as a typed nil-check rather than straight through:
-// a nil *OIDCService in an interface field is not a nil interface, and
-// the module would call it.
-func newOIDCSettingsService(
-	appSettings *repo.AppSettingsRepo,
-	oidc *service.OIDCService,
-) *service.OIDCSettingsService {
+func newOIDCSettingsService(appSettings *repo.AppSettingsRepo) *service.OIDCSettingsService {
 	if appSettings == nil {
 		return nil
 	}
-	rows := service.AppSettingsOIDCRows{Repo: appSettings}
-	if oidc == nil {
-		return service.NewOIDCSettingsService(rows, nil)
-	}
-	return service.NewOIDCSettingsService(rows, oidc)
+	return service.NewOIDCSettingsService(service.AppSettingsOIDCRows{Repo: appSettings})
 }
 
 // newAPITokenManager keeps a missing service a nil interface, for the

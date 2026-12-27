@@ -214,7 +214,7 @@ func (r *LibraryRepo) SearchSuggest(ctx context.Context, q string, limit int) ([
 		ORDER BY l.name ASC
 		LIMIT $2
 	`
-	rows, err := r.db.SQL.QueryContext(ctx, qPG, q, limit)
+	rows, err := r.db.SQL.QueryContext(ctx, qPG, likeText(q), limit)
 	if err != nil {
 		return nil, err
 	}

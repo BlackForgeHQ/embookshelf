@@ -1,6 +1,7 @@
 import { api } from "./client"
 import { defineMutation } from "./mutation"
 import { INSTANCE_STALE_TIME, SESSION_STALE_TIME, defineQuery } from "./query"
+import type { QueryClient } from "@tanstack/react-query"
 import type { ApiError } from "./client"
 
 export type UserStatus = "active" | "pending" | "denied"
@@ -139,6 +140,15 @@ export const meQuery = defineQuery({
   fn: fetchMe,
   staleTime: SESSION_STALE_TIME,
 })
+
+/**
+ * Somebody signed in on this page. Whatever the cache holds is what the last
+ * person here could see, and may still count as fresh.
+ */
+export function signedIn(client: QueryClient, user: AuthUser) {
+  client.removeQueries({ predicate: (q) => q.queryKey[0] !== meQueryKey[0] })
+  client.setQueryData(meQueryKey, user)
+}
 
 export const changePassword = defineMutation({
   fn: (args: { current: string; next: string }): Promise<void> =>

@@ -29,6 +29,7 @@ import { useRouteSearch } from "@/hooks/useRoute"
 import { useAppRouter } from "@/lib/navigation"
 
 const LINK_ERROR_MESSAGES: Record<string, string> = {
+  access_denied: "Connecting was cancelled.",
   session_expired:
     "Your session expired before the link finished. Sign in and try again.",
   already_linked_elsewhere:

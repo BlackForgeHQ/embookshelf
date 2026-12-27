@@ -222,8 +222,8 @@ func registry(deps Deps) []registration {
 		register(func(ctx context.Context, a jobs.LibraryScanArgs, _ jobs.Attempt) error {
 			return task.LibraryScan(ctx, a, libraryScan)
 		}),
-		register(func(ctx context.Context, a jobs.SendToKindleArgs, _ jobs.Attempt) error {
-			return task.SendToKindle(ctx, a, sendToKindle)
+		register(func(ctx context.Context, a jobs.SendToKindleArgs, at jobs.Attempt) error {
+			return task.SendToKindle(ctx, a, at, sendToKindle)
 		}),
 		register(func(ctx context.Context, a jobs.ReadingGuideArgs, _ jobs.Attempt) error {
 			return task.ReadingGuide(ctx, a, readingGuide)

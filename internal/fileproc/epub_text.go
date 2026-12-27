@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode"
 
 	"github.com/blackforge/embookshelf/internal/storage"
 )
@@ -144,7 +145,7 @@ func walkEPUBText(ctx context.Context, src storage.Source, limit int64) (string,
 			continue
 		}
 		before := int64(b.Len())
-		bound := appendDocumentText(&b, payload, limit)
+		bound := appendDocumentText(&b, payload, limit, false)
 		if int64(b.Len()) > before {
 			// The separator, when there is one, belongs before the
 			// document: its text starts after it.
@@ -167,9 +168,27 @@ func walkEPUBText(ctx context.Context, src storage.Source, limit int64) (string,
 	return text, truncated, docs, nil
 }
 
+// inlineTags are the elements that sit inside a sentence. Text on either
+// side of one is as close as the author wrote it; every other element ends
+// what came before it. sup is left out on purpose: it is a note's number
+// far more often than an ordinal, and glued on it reads as part of the word.
+var inlineTags = map[string]bool{
+	"a": true, "abbr": true, "acronym": true, "b": true, "bdi": true,
+	"bdo": true, "big": true, "cite": true, "code": true, "data": true,
+	"del": true, "dfn": true, "em": true, "font": true, "i": true,
+	"ins": true, "kbd": true, "mark": true, "q": true, "s": true,
+	"samp": true, "small": true, "span": true, "strike": true,
+	"strong": true, "sub": true, "time": true, "tt": true, "u": true,
+	"var": true, "wbr": true,
+}
+
 // appendDocumentText writes one document's character data into b, skipping
 // script and style bodies. Reports whether the limit bound.
-func appendDocumentText(b *strings.Builder, payload []byte, limit int64) bool {
+//
+// Runs of text are joined with a space where the document has a gap: white
+// space, or the edge of a block. gapAtEveryTag puts one at inline tags too,
+// which is how text was read before (SegmentOptions.GapAtEveryTag).
+func appendDocumentText(b *strings.Builder, payload []byte, limit int64, gapAtEveryTag bool) bool {
 	dec := xml.NewDecoder(strings.NewReader(string(payload)))
 	// EPUB documents reference HTML entity sets the Go decoder does not
 	// know; without this a single &nbsp; aborts the whole chapter.
@@ -178,6 +197,7 @@ func appendDocumentText(b *strings.Builder, payload []byte, limit int64) bool {
 	dec.Entity = xml.HTMLEntity
 
 	skipDepth := 0
+	gap := true // the document's own start
 	for {
 		tok, err := dec.Token()
 		if err != nil {
@@ -187,7 +207,9 @@ func appendDocumentText(b *strings.Builder, payload []byte, limit int64) bool {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			switch strings.ToLower(t.Name.Local) {
+			name := strings.ToLower(t.Name.Local)
+			gap = gap || !inlineTags[name]
+			switch name {
 			case "script", "style", "head":
 				skipDepth++
 			default:
@@ -196,6 +218,7 @@ func appendDocumentText(b *strings.Builder, payload []byte, limit int64) bool {
 				}
 			}
 		case xml.EndElement:
+			gap = gap || !inlineTags[strings.ToLower(t.Name.Local)]
 			if skipDepth > 0 {
 				skipDepth--
 			}
@@ -203,7 +226,9 @@ func appendDocumentText(b *strings.Builder, payload []byte, limit int64) bool {
 			if skipDepth > 0 {
 				continue
 			}
-			s := strings.TrimSpace(string(t))
+			raw := string(t)
+			s := strings.TrimLeftFunc(raw, unicode.IsSpace)
+			gap = gap || len(s) < len(raw) || gapAtEveryTag
 			if s == "" {
 				continue
 			}
@@ -212,12 +237,15 @@ func appendDocumentText(b *strings.Builder, payload []byte, limit int64) bool {
 			// one yields — paging by offset (ADR-0039 §6) depends on it.
 			// The fill path used to drop it, gluing two documents
 			// together at the cut and shifting every later offset.
-			if b.Len() > 0 {
+			if b.Len() > 0 && gap {
 				if int64(b.Len())+1 > limit {
 					return true
 				}
 				b.WriteByte(' ')
 			}
+			trimmed := strings.TrimRightFunc(s, unicode.IsSpace)
+			gap = len(trimmed) < len(s)
+			s = trimmed
 			if int64(b.Len())+int64(len(s)) > limit {
 				// Fill what remains so the cap binds exactly, then stop.
 				if room := limit - int64(b.Len()); room > 0 {

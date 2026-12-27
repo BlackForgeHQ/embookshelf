@@ -1,3 +1,4 @@
+import type { Book } from "./books"
 import type { Locator } from "@/lib/locator"
 import { encodeLocator, locatorLabel } from "@/lib/locator"
 import { api } from "./client"
@@ -50,14 +51,17 @@ export async function fetchBookAnnotations(
   return annotations
 }
 
+/** Notes across every book, and the books they are on. */
+export type RecentAnnotations = {
+  annotations: Array<Annotation>
+  books: Array<Book>
+}
+
 export async function fetchRecentAnnotations(
   limit?: number
-): Promise<Array<Annotation>> {
+): Promise<RecentAnnotations> {
   const qs = limit ? `?limit=${encodeURIComponent(limit)}` : ""
-  const { annotations } = await api<{ annotations: Array<Annotation> }>(
-    `/api/v1/annotations${qs}`
-  )
-  return annotations
+  return api<RecentAnnotations>(`/api/v1/annotations${qs}`)
 }
 
 // Shared query keys so mutation onSuccess can invalidate the right caches

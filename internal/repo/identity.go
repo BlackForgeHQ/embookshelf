@@ -24,6 +24,11 @@ var ErrIdentityLockout = errors.New("identity: removing this identity would lock
 // translates this to HTTP 409.
 var ErrIdentityForeignUser = errors.New("identity: already linked to another user")
 
+// ErrIdentityProviderLinked is returned by Insert when the user already
+// has a different identity for the same provider; it has to be unlinked
+// first.
+var ErrIdentityProviderLinked = errors.New("identity: provider already linked")
+
 type IdentityRepo struct {
 	db *db.DB
 }
@@ -81,9 +86,8 @@ func (r *IdentityRepo) CountByUser(ctx context.Context, userID string) (int, err
 
 // Insert creates a new identity row. Returns ErrIdentityForeignUser
 // when (issuer, subject) is already linked to a different user, and
-// dberr.IsUniqueViolation == "user_identities_user_id_provider_key"
-// when the user already has another identity with the same provider
-// slug. The handler maps both to 409.
+// ErrIdentityProviderLinked when the user already has another identity
+// with the same provider slug.
 func (r *IdentityRepo) Insert(ctx context.Context, userID, provider, issuer, subject, email string) (model.Identity, error) {
 	id := db.NewID()
 	now := time.Now().UTC()
@@ -106,9 +110,8 @@ func (r *IdentityRepo) Insert(ctx context.Context, userID, provider, issuer, sub
 			// Pair belongs to another user.
 			return model.Identity{}, ErrIdentityForeignUser
 		}
-		// user_identities_user_id_provider_key — caller signals
-		// "provider already linked, unlink first".
-		return model.Identity{}, fmt.Errorf("%w: provider %q already linked", ErrIdentityForeignUser, provider)
+		// user_identities_user_id_provider_key
+		return model.Identity{}, fmt.Errorf("%w: %q", ErrIdentityProviderLinked, provider)
 	}
 	return model.Identity{}, err
 }

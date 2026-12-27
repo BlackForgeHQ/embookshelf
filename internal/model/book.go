@@ -173,6 +173,7 @@ var ShelfAccents = []string{"accent", "teal", "olive", "rust", "plum", "ochre", 
 type SearchParams struct {
 	Query     string   // free-text search over title/author/series/description
 	Format    []string // filter by format (empty = all)
+	IDs       []string // only these books; nil is any, empty is none
 	Sort      string   // one of: title, author, recent, year, rating
 	Unshelved bool     // restrict to books not on any of the user's regular non-system shelves; ignored on a shelf
 

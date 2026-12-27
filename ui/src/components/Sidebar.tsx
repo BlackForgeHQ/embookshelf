@@ -42,6 +42,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
+import { useAppRouter } from "@/lib/navigation"
 import { parseLibrarySearch, paths } from "@/lib/routes"
 import { useRouteSearch } from "@/hooks/useRoute"
 
@@ -51,6 +52,9 @@ import { useRouteSearch } from "@/hooks/useRoute"
 export function AppSidebar() {
   const pathname = usePathname()
   const search = useRouteSearch(parseLibrarySearch)
+  const router = useAppRouter()
+  const isLibrary = pathname.startsWith("/library")
+  const activeShelf = isLibrary ? (search.shelf ?? null) : null
 
   const me = useApiQuery(meQuery)
   const libraries = useApiQuery(librariesQuery)
@@ -71,11 +75,21 @@ export function AppSidebar() {
     reportErrors: "inline",
     onSuccess: () => setSmartDraft(null),
   })
-  const deleteShelfMut = useApiMutation(deleteShelf)
+  const deleteShelfMut = useApiMutation(deleteShelf, {
+    onSuccess: (_, slug) => {
+      if (activeShelf === slug) router.replace(paths.library())
+    },
+  })
   // Admin-only "share" toggle. SSE broadcast hits other viewers via
   // useRealtime; the colocated invalidates list on publishShelf covers
   // this local viewer.
-  const publishShelfMut = useApiMutation(publishShelf)
+  const publishShelfMut = useApiMutation(publishShelf, {
+    // Sharing changes a shelf's address, so a page showing it moves along.
+    onSuccess: (shelf, { slug }) => {
+      if (activeShelf === slug)
+        router.replace(paths.library({ ...search, shelf: shelf.slug }))
+    },
+  })
 
   const [smartDraft, setSmartDraft] = useState<
     { mode: "create" } | { mode: "edit"; shelf: Shelf } | null
@@ -98,8 +112,6 @@ export function AppSidebar() {
 
   const smartMutError = createSmartMut.error ?? updateSmartMut.error
 
-  const isLibrary = pathname.startsWith("/library")
-  const activeShelf = isLibrary ? (search.shelf ?? null) : null
   const activeLibrary = isLibrary ? (search.library ?? null) : null
   const isUnshelved = isLibrary && search.unshelved === "1"
 

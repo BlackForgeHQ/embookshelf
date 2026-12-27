@@ -354,13 +354,9 @@ func segmentText(
 	}
 	defer func() { _ = src.Close() }()
 
-	segs, err := service.SegmentBook(ctx, src, run.SegmentChars)
+	text, err := service.PlannedText(ctx, src, run.SegmentChars, planned)
 	if err != nil {
 		return "", fmt.Errorf("%w: re-extract %s: %v", tts.ErrPermanent, book.ID, err)
-	}
-	text, err := service.SegmentTextAt(segs, planned)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", tts.ErrPermanent, err)
 	}
 	return text, nil
 }
