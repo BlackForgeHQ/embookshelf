@@ -48,6 +48,13 @@ func (p *putRecordingStorage) Put(_ context.Context, key string, r io.Reader, _ 
 	return storage.PutResult{}, nil
 }
 
+func (p *putRecordingStorage) Head(_ context.Context, key string) (storage.ObjectInfo, error) {
+	if b, ok := p.puts[key]; ok {
+		return storage.ObjectInfo{Key: key, Size: int64(len(b))}, nil
+	}
+	return storage.ObjectInfo{}, storage.ErrNotFound
+}
+
 func tempMP3(t *testing.T, body string) string {
 	t.Helper()
 	// Deliberately a temp-file name, because that is what finalize hands
@@ -131,7 +138,12 @@ func TestPlaceNarrationOverwritesAPreviousRendition(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	handle := &LibraryHandle{Library: model.Library{ID: "lib1", Root: &root}, Storage: slashRootedFS(t)}
+	handle := &LibraryHandle{
+		Library: model.Library{ID: "lib1", Root: &root}, Storage: slashRootedFS(t),
+		files: listerFunc(func(context.Context, string) ([]model.File, error) {
+			return []model.File{{ID: "n1", BookID: "b1", Format: "MP3", Location: filepath.Join(folder, "Woman in the Dunes.mp3")}}, nil
+		}),
+	}
 	got, err := handle.PlaceDerived(context.Background(), narratedBook(folder), tempMP3(t, "new-narration"), DerivedNarration)
 	if err != nil {
 		t.Fatalf("PlaceDerived: %v", err)

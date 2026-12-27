@@ -345,9 +345,13 @@ func TestABookInASharedFolderLeavesItsNeighbourAlone(t *testing.T) {
 			t.Fatalf("CreatePlaced: %v", err)
 		}
 
+		m.write("Abe/Dunes/metadata.embookshelf.json", "the neighbour's")
 		m.retitle("The Dunes")
 		m.sweep()
 		m.wantReadable()
+		if b, err := os.ReadFile(filepath.Join(m.root, "Abe/Dunes/metadata.embookshelf.json")); err != nil || string(b) != "the neighbour's" {
+			t.Errorf("the folder's sidecar now reads %q (%v)", b, err)
+		}
 
 		if err := m.svc.DeleteBook(context.Background(), m.book()); err != nil {
 			t.Fatalf("DeleteBook: %v", err)
@@ -355,6 +359,124 @@ func TestABookInASharedFolderLeavesItsNeighbourAlone(t *testing.T) {
 		m.sweep()
 		m.wantOnDisk("Abe/Dunes/other.epub", "Abe/Dunes/metadata.embookshelf.json")
 	})
+}
+
+// addLoose puts a book's file straight at the library root, where books
+// from before ADR-0003 are.
+func (m *movedBook) addLoose(title, author, format, location string) model.Book {
+	m.t.Helper()
+	m.write(location, location)
+	b, err := m.books.CreatePlaced(context.Background(), model.Book{
+		LibraryID: m.lib.ID, Title: title, Author: author, Format: format, Path: location,
+	}, model.File{Location: location, Mtime: time.Now()})
+	if err != nil {
+		m.t.Fatalf("CreatePlaced %s: %v", location, err)
+	}
+	return b
+}
+
+// The guess {Author}/{Title} for a loose book can be another book's real
+// folder. Its generated EPUB used to overwrite that book's own file and take
+// over its files row.
+func TestAFirstGenerationNeverLandsOnAnotherFile(t *testing.T) {
+	eachStore(t, func(t *testing.T, m *movedBook) {
+		ctx := context.Background()
+		m.write("Frank Herbert/Dune/Dune.epub", "the neighbour's only copy")
+		at := "Frank Herbert/Dune"
+		neighbour, err := m.books.CreatePlaced(ctx, model.Book{
+			LibraryID: m.lib.ID, Title: "Dune", Author: "Frank Herbert", Format: "EPUB", FolderPath: &at,
+		}, model.File{Location: at + "/Dune.epub", Mtime: time.Now()})
+		if err != nil {
+			t.Fatalf("CreatePlaced: %v", err)
+		}
+		loose := m.addLoose("Dune", "Frank Herbert", "PDF", "dune.pdf")
+
+		for kind, want := range map[DerivedKind]string{
+			DerivedEPUB:      "Frank Herbert/Dune (2)/Dune.epub",
+			DerivedNarration: "Frank Herbert/Dune (2)/Dune.mp3",
+		} {
+			rec, err := m.ops.RecordDerived(ctx, loose, tempMP3(t, string(kind)), kind)
+			if err != nil {
+				t.Fatalf("RecordDerived %s: %v", kind, err)
+			}
+			if rec.Location != want {
+				t.Errorf("%s went to %q, want %q", kind, rec.Location, want)
+			}
+		}
+		if b, err := os.ReadFile(filepath.Join(m.root, at, "Dune.epub")); err != nil || string(b) != "the neighbour's only copy" {
+			t.Errorf("the neighbour's file now reads %q (%v)", b, err)
+		}
+		if rows, err := m.files.ListByBook(ctx, neighbour.ID); err != nil || len(rows) != 1 {
+			t.Errorf("the neighbour has %d files rows (%v), want 1", len(rows), err)
+		}
+
+		// In the book's own folder a name can still be taken, by a file the
+		// catalog does not know.
+		m.write("Abe/Dunes/Dunes.epub", "the user's own")
+		if rec := m.derive(DerivedEPUB, "generated"); rec.Location != "Abe/Dunes/Dunes (2).epub" {
+			t.Errorf("the generated EPUB went to %q", rec.Location)
+		}
+	})
+}
+
+// refusingInsert is a files table that takes no new rows.
+type refusingInsert struct{ DerivedFiles }
+
+func (refusingInsert) Insert(context.Context, model.File) (model.File, error) {
+	return model.File{}, errors.New("no such book")
+}
+
+func TestADerivedFileNobodyRecordedIsTakenBack(t *testing.T) {
+	eachStore(t, func(t *testing.T, m *movedBook) {
+		before := m.onDisk()
+		ops := NewBookOps(m.libs, refusingInsert{m.files})
+		if _, err := ops.RecordDerived(context.Background(), m.book(), tempMP3(t, "epub"), DerivedEPUB); err == nil {
+			t.Fatal("RecordDerived succeeded without a files row")
+		}
+		m.wantOnDisk(before...)
+	})
+}
+
+// Loose books have one folder between them, the library root, and used to
+// write one sidecar into it between them too.
+func TestEachLooseBookKeepsItsOwnSidecar(t *testing.T) {
+	m := newMovedBook(t, false)
+	ctx := context.Background()
+	writer := NewMetadataWriter(MetadataWriterDeps{Books: m.books, LibStore: m.libs, Sidecar: sidecar.NewWriter()})
+	a, b := m.addLoose("First", "X", "MOBI", "a.mobi"), m.addLoose("Second", "Y", "MOBI", "b.mobi")
+	for _, book := range []model.Book{a, b} {
+		if _, err := writer.Write(ctx, book, TriggerManualEdit); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	}
+	for name, want := range map[string]string{"a.embookshelf.json": "First", "b.embookshelf.json": "Second"} {
+		if raw, err := os.ReadFile(filepath.Join(m.root, name)); err != nil || !strings.Contains(string(raw), want) {
+			t.Errorf("%s = %q (%v), want %s in it", name, raw, err, want)
+		}
+	}
+
+	// Deleting one takes its own and leaves the other's.
+	if err := m.svc.DeleteBook(ctx, a); err != nil {
+		t.Fatalf("DeleteBook: %v", err)
+	}
+	if onDisk(filepath.Join(m.root, "a.embookshelf.json")) || !onDisk(filepath.Join(m.root, "b.embookshelf.json")) {
+		t.Errorf("after deleting the first book: %v", m.onDisk())
+	}
+
+	// An edit with the renamer gives the book a folder, and the sidecar goes
+	// along under the folder's name for it.
+	b.Title = "Second Edition"
+	if err := m.svc.UpdateBookMetadata(ctx, b); err != nil {
+		t.Fatalf("UpdateBookMetadata: %v", err)
+	}
+	for _, want := range []string{"Y/Second Edition/b.mobi", "Y/Second Edition/metadata.embookshelf.json"} {
+		if !onDisk(filepath.Join(m.root, want)) {
+			t.Errorf("no %s after the edit: %v", want, m.onDisk())
+		}
+	}
+	if onDisk(filepath.Join(m.root, "b.embookshelf.json")) {
+		t.Error("the loose sidecar stayed behind")
+	}
 }
 
 // A file moved up into the author's folder. That folder cannot be renamed

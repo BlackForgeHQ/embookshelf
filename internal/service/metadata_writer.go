@@ -540,12 +540,21 @@ func (w *MetadataWriter) embedAndStamp(ctx context.Context, b model.Book, handle
 // Outcome.InFileWritten). handle is required (DecideEffects only
 // schedules sidecar when Storage != nil); failures are logged.
 func (w *MetadataWriter) writeSidecar(ctx context.Context, b model.Book, handle *LibraryHandle, mode sidecar.WriteMode) error {
-	// StorageKey first: sidecar.KeyFor only swaps the filename, so a
-	// library-relative books.path would have written the sidecar to the
-	// filesystem root on a local install (#168).
-	// sidecar.KeyFor directly: the derivation rule has one home and the
-	// handle stopped restating it (#346).
-	key := sidecar.KeyFor(handle.StorageKey(b.Path))
+	// Beside the book's own file, wherever its row says that is. A book
+	// with no row keeps its sidecar where the file last was.
+	location := b.Path
+	if f, found, err := handle.PrimaryFile(ctx, b); err != nil {
+		return fmt.Errorf("locate book: %w", err)
+	} else if found {
+		location = f.Location
+	}
+	side, err := handle.sidecarFor(ctx, b.ID, location)
+	if err != nil {
+		return fmt.Errorf("locate sidecar: %w", err)
+	}
+	// Through StorageKey, because a local install's LocalFS is rooted at
+	// "/" and the location is library-relative (#168).
+	key := handle.StorageKey(side)
 	if err := w.deps.Sidecar.Write(ctx, handle.Storage, key, b.Editable(), mode, b.Format); err != nil {
 		slog.Warn("metadata writer: sidecar write", "book_id", b.ID, "key", key, "err", err)
 		return err

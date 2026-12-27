@@ -437,21 +437,58 @@ func (h *LibraryHandle) ownedLocations(ctx context.Context, book model.Book) ([]
 	if markdown != "" {
 		owned = append(owned, markdown)
 	}
-	// The sidecar is one per folder, so it is this book's only when the
-	// folder is. The library root never is, and an absolute location does
-	// not say whether that is where the file sits.
-	var sharedErr error
-	if primary, placed := primaryOf(files, book); placed && !path.IsAbs(primary.Location) {
-		folder := folderOf(primary.Location)
-		shared := folder == ""
-		if !shared && h.folders != nil {
-			shared, sharedErr = h.folders.FolderShared(ctx, h.Library.ID, book.ID, folder)
-		}
-		if !shared && sharedErr == nil {
-			owned = append(owned, sidecar.KeyFor(primary.Location))
+	var sideErr error
+	if primary, placed := primaryOf(files, book); placed {
+		var side string
+		if side, sideErr = h.sidecarFor(ctx, book.ID, primary.Location); sideErr == nil {
+			owned = append(owned, side)
 		}
 	}
-	return owned, errors.Join(filesErr, mdErr, sharedErr)
+	return owned, errors.Join(filesErr, mdErr, sideErr)
+}
+
+// sidecarFor is where the sidecar of the book whose own file is at location
+// belongs: at the top of the book's folder, or, when the folder is not the
+// book's alone, paired with the file. The library root is never one book's.
+// Everything that writes, moves or deletes a sidecar asks this.
+//
+// ponytail: two loose books whose files differ only in extension share one
+// paired name. An edit moves a loose book into its own folder, so they meet
+// only until then.
+func (h *LibraryHandle) sidecarFor(ctx context.Context, bookID, location string) (string, error) {
+	rel, inside := h.relative(location)
+	folder := folderOf(rel)
+	if !inside || folder == "" {
+		return sidecar.LegacyKeyFor(location), nil
+	}
+	shared, err := h.folderShared(ctx, bookID, folder)
+	if err != nil {
+		return "", err
+	}
+	if shared {
+		return sidecar.LegacyKeyFor(location), nil
+	}
+	return sidecar.KeyFor(location), nil
+}
+
+// folderShared reports whether a library-relative folder holds files of a
+// book other than bookID.
+func (h *LibraryHandle) folderShared(ctx context.Context, bookID, folder string) (bool, error) {
+	if h.folders == nil {
+		return false, nil
+	}
+	return h.folders.FolderShared(ctx, h.Library.ID, bookID, folder)
+}
+
+// relative is a files.location in its library-relative form. A row from
+// before storage-v2 can hold an absolute one (ADR-0030); false says it is
+// not inside this library.
+func (h *LibraryHandle) relative(location string) (string, bool) {
+	if !path.IsAbs(location) {
+		return location, true
+	}
+	rel, err := newLibRoot(libraryLocalRoot(h.Library)).rel(location)
+	return rel, err == nil
 }
 
 // BookFile returns one of a book's files rows by id. Used by callers
@@ -756,7 +793,7 @@ func (h *LibraryHandle) Exists(ctx context.Context, location string) (bool, erro
 		return false, errNoStorage
 	}
 	if _, ok := h.keys().root(); !ok {
-		return false, ErrNoWalkRoot
+		return false, ErrNoPlaceRoot
 	}
 	_, err := h.Storage.Head(ctx, h.StorageKey(location))
 	if errors.Is(err, storage.ErrNotFound) {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"strings"
@@ -91,11 +92,38 @@ func (h *LibraryHandle) derivedLocation(ctx context.Context, book model.Book, ki
 	}
 	// The folder is the primary files row's, not book.FolderPath: the job
 	// read the book before it ran, and a rename may have landed since.
-	if primary, placed := primaryOf(files, book); placed && !path.IsAbs(primary.Location) {
-		folder := folderOf(primary.Location)
-		book.FolderPath = &folder
+	if primary, placed := primaryOf(files, book); placed {
+		if location, inside := h.relative(primary.Location); inside {
+			folder := folderOf(location)
+			book.FolderPath = &folder
+		}
 	}
-	return h.DerivedKey(book, kind), nil
+	return h.freeDerivedKey(ctx, book, kind)
+}
+
+// freeDerivedKey is DerivedKey, moved aside from whatever is already there.
+// There is no previous generation, so a file at that key is somebody else's:
+// the user's own copy in the book's folder, or, for a loose book, a book
+// whose folder {Author}/{Title} really is. A name taken in the book's own
+// folder gets a suffix; a folder that is only a guess gets it instead.
+func (h *LibraryHandle) freeDerivedKey(ctx context.Context, book model.Book, kind DerivedKind) (string, error) {
+	var broke error
+	is := func(answer bool, err error) bool {
+		broke = errors.Join(broke, err)
+		return answer
+	}
+	key := h.DerivedKey(book, kind)
+	if book.FolderPath != nil && strings.Trim(*book.FolderPath, "/") != "" {
+		key = firstFreeName(key, path.Ext(key), func(cand string) bool {
+			return is(h.Exists(ctx, cand))
+		})
+		return key, broke
+	}
+	folder, name := path.Split(key)
+	folder = firstFreeName(path.Clean(folder), "", func(cand string) bool {
+		return is(h.folderShared(ctx, book.ID, cand)) || is(h.Exists(ctx, path.Join(cand, name)))
+	})
+	return path.Join(folder, name), broke
 }
 
 // markdownLocation is where the book's Markdown rendition is, or "" when
@@ -113,8 +141,8 @@ func (h *LibraryHandle) markdownLocation(ctx context.Context, bookID string) (st
 }
 
 // PlaceDerived moves a derived artifact from a local temp file into the
-// book's own folder, overwriting any previous generation. The one
-// placement entry point across the three kinds.
+// book's own folder, overwriting any previous generation and nothing else.
+// The one placement entry point across the three kinds.
 //
 // All the policy is in the location: a derived artifact is another file
 // of the book that already exists (ADR-0025), so it goes exactly where
@@ -214,6 +242,9 @@ type DerivedRecord struct {
 // the identity the library scan's rename safety net keys on. A lookup
 // failure that is not "no row" is an error — falling through to Insert
 // is exactly the constraint violation the lookup exists to prevent.
+//
+// A file no row could be written for is taken back: left there, it would be
+// a file the next try has to step around.
 func (o *BookOps) RecordDerived(
 	ctx context.Context, book model.Book, srcPath string, kind DerivedKind,
 ) (DerivedRecord, error) {
@@ -243,8 +274,18 @@ func (o *BookOps) RecordDerived(
 		return rec, nil
 	}
 
+	takeBack := func() {
+		if err := handle.unplace(context.WithoutCancel(ctx), placed.Location); err != nil {
+			slog.Warn("record derived: take back the placed file",
+				"book_id", book.ID, "location", placed.Location, "err", err)
+		}
+	}
 	existing, err := o.files.GetByLocation(ctx, book.LibraryID, placed.Location)
 	switch {
+	case err == nil && existing.BookID != book.ID:
+		// The row of a file that is missing from disk.
+		takeBack()
+		return DerivedRecord{}, fmt.Errorf("place %s: %s is on record as another book's file", kind, placed.Location)
 	case err == nil:
 		if err := o.files.SetContentHash(ctx, existing.ID, hash, placed.Size, placed.Mtime); err != nil {
 			return DerivedRecord{}, fmt.Errorf("refresh files row %s: %w", existing.ID, err)
@@ -261,6 +302,7 @@ func (o *BookOps) RecordDerived(
 			Format:      derivedSpecs[kind].format,
 		})
 		if err != nil {
+			takeBack()
 			return DerivedRecord{}, fmt.Errorf("insert files row at %s: %w", placed.Location, err)
 		}
 		rec.FileID = inserted.ID

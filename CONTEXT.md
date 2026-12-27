@@ -271,6 +271,8 @@ Single rule: `inFileWritten == false → sidecar = full mirror`. `inFileWritten 
 
 Read path (ingest): file embedded → OPF (if present) → JSON, each layer overlays the previous, **lock-aware** (per-field `*_locked` flags shield DB values from re-extract). Write path (user edits): DB (canonical) → file embedded → JSON sidecar (EPUB cover+text rezip; PDF `/Info` text only; audio deferred). Each step is sequenced and atomic; scan skips re-extract when `files.content_hash` matches our recorded write (hash-stamp guard).
 
+Which file it is has one owner, `LibraryHandle.sidecarFor`, asked by whatever writes or deletes one: `metadata.embookshelf.json` at the top of a folder that is the Book's alone, else `<basename>.embookshelf.json` paired with the Book's own file. A Book loose at the library root has the paired one until an edit gives it a folder.
+
 Read at one place, BookDrop ingest; a [[Library scan]] reads none. A file in a folder of its own takes all three layers (`sidecar.Read`). A [[Loose file]] takes only its paired `<basename>.embookshelf.json` (`sidecar.ReadLoose`).
 
 ### BookDrop
@@ -959,7 +961,7 @@ The markdown produced from a book's file by the [[Converter extension]] — a de
 
 ### Derived artifact placement
 
-`service.DerivedKind` + `LibraryHandle.DerivedKey` / `PlaceDerived(kind)`; the one key derivation and one placement entry point for everything generated *from* a book — markdown, generated EPUB, narration. The first generation goes in the book's own folder (the [[Book location]]'s, or `{Author}/{Title}` for a book with none), named after the book. A later one overwrites the one before it where it is, so it keeps its filename after a retitle. The kind selects only the extension and the stored format, the two facts the three placements ever differed by. Deliberately `PlaceAt`, never `Placer.Place`: the book's folder already exists, and Placer would answer that with a "Title (2)" sibling scan reads as a second book.
+`service.DerivedKind` + `LibraryHandle.DerivedKey` / `PlaceDerived(kind)`; the one key derivation and one placement entry point for everything generated *from* a book — markdown, generated EPUB, narration. The first generation goes in the book's own folder (the [[Book location]]'s, or `{Author}/{Title}` for a book with none), named after the book, and never onto a file that is already there: a taken name gets a ` (2)` suffix, and so does a guessed folder that is another Book's. A later one overwrites the one before it where it is, so it keeps its filename after a retitle. A file whose `files` row cannot be written is taken back. The kind selects only the extension and the stored format, the two facts the three placements ever differed by. Deliberately `PlaceAt`, never `Placer.Place`: the book's folder already exists, and Placer would answer that with a "Title (2)" sibling scan reads as a second book.
 
 ### Book operations
 
