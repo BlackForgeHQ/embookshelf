@@ -27,6 +27,8 @@ The right shape would be a "ctxgroup" stdlib primitive that exposes `.Go(func() 
 | Batch (`Search` → `EnrichSearch`) | No | Caller gets 200 + merged matches + `QueriedProviders` only |
 | Health table | Always | `provider_settings.last_error_at` + `last_error` per provider; rendered in admin Settings |
 
+All three places show the error to somebody, so it says what went wrong and never the address that was called: Google Books takes its API key in the address. Adapters send their requests through `provider.do`, which sees to it.
+
 This asymmetry is the right shape, not an oversight. Stream is consumed by an interactive editor where users care which providers failed and want to retry one (red badge → "retry Hardcover"). Batch is consumed by `LookupByISBN` and `AutoEnrich` — headless paths that only care about whether *any* match was returned. Surfacing per-provider errors to those callers would force them to invent failure-handling for something they aren't equipped to act on. The health table is the universal ground truth for "is this provider working" debugging, regardless of which path triggered it.
 
 ### 3. Health telemetry is fire-and-forget, detached from request lifecycle

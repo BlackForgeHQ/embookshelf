@@ -41,7 +41,7 @@ func (d *DuckDuckGo) Search(ctx context.Context, q Query) ([]Match, error) {
 	}
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := d.Client.Do(req)
+	resp, err := do(d.Client, req)
 	if err != nil {
 		return nil, err
 	}

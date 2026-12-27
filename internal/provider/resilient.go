@@ -4,8 +4,10 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
@@ -36,6 +38,9 @@ func NewResilientClient(name string, rps float64, burst int) *http.Client {
 	retryClient.RetryWaitMin = 300 * time.Millisecond
 	retryClient.RetryWaitMax = 5 * time.Second
 	retryClient.Logger = nil // suppress log spam
+	// Out of tries, hand back what upstream said and not a sentence with the
+	// URL in it.
+	retryClient.ErrorHandler = retryablehttp.PassthroughErrorHandler
 
 	baseTransport := retryClient.StandardClient().Transport
 
@@ -82,4 +87,19 @@ func NewResilientClient(name string, rps float64, burst int) *http.Client {
 		Transport: rateLimitedTransport,
 		Timeout:   15 * time.Second,
 	}
+}
+
+// do sends an adapter's request. Every adapter's requests go through it.
+//
+// An http.Client puts the whole URL into its errors, the query included, and
+// a provider's error is logged, stored as its last error and streamed to the
+// browser. An API key in the query used to go with it. The cause is kept, the
+// address is not; whoever reads the error knows which provider it was.
+func do(client *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := client.Do(req)
+	var withURL *url.Error
+	for errors.As(err, &withURL) {
+		err = withURL.Err
+	}
+	return resp, err
 }

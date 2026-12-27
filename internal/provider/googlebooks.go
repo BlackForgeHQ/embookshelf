@@ -122,7 +122,7 @@ func (g *GoogleBooks) Search(ctx context.Context, q Query) ([]Match, error) {
 	}
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := g.Client.Do(req)
+	resp, err := do(g.Client, req)
 	if err != nil {
 		return nil, err
 	}
