@@ -13,7 +13,6 @@ import (
 
 	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/repo"
-	"github.com/blackforge/embookshelf/internal/service"
 )
 
 type tools struct{ d Deps }
@@ -181,19 +180,13 @@ func (t tools) listShelves(ctx context.Context, u model.User, _ struct{}) (shelv
 	}
 	out := shelvesOut{Shelves: make([]shelfOut, 0, len(list))}
 	for _, s := range list {
-		o := shelfOut{Slug: s.Slug, Name: s.Name, Kind: "regular", BookCount: s.BookCount}
+		o := shelfOut{Slug: s.Address(), Name: s.Name, Kind: "regular", BookCount: s.BookCount}
 		switch {
 		case s.IsSmart:
 			o.Kind = "smart"
-		case s.IsPublic:
-			// Public shelves are addressed under the public: prefix,
-			// the user's own included — the same rule the API's shelf
-			// DTO follows (ADR-0017).
-			o.Slug = service.PublicSlugPrefix + s.Slug
-			if s.UserID != u.ID {
-				o.Kind = "shared"
-				o.Owner = s.OwnerName
-			}
+		case s.IsPublic && s.UserID != u.ID:
+			o.Kind = "shared"
+			o.Owner = s.OwnerName
 		}
 		out.Shelves = append(out.Shelves, o)
 	}

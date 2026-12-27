@@ -278,12 +278,12 @@ func (r *ShelfRepo) RemoveBook(ctx context.Context, userID, slug, bookID string)
 	return err
 }
 
-// ShelfSlugsForBook returns the slugs of the user's regular shelves that
+// ShelfSlugsForBook returns the addresses of the user's regular shelves that
 // contain a book. Smart shelves are deliberately excluded — a book's
 // "is it in this smart shelf" relationship is query-time, not stored.
 func (r *ShelfRepo) ShelfSlugsForBook(ctx context.Context, userID, bookID string) ([]string, error) {
 	const q = `
-		SELECT s.slug
+		SELECT s.slug, s.is_public
 		FROM shelf_books sb
 		JOIN shelves s ON s.id = sb.shelf_id
 		WHERE s.user_id = $1 AND sb.book_id = $2 AND s.is_smart = false
@@ -293,9 +293,9 @@ func (r *ShelfRepo) ShelfSlugsForBook(ctx context.Context, userID, bookID string
 		return nil, err
 	}
 	return collect(rows, nil, func(row scanner) (string, error) {
-		var s string
-		err := row.Scan(&s)
-		return s, err
+		var s model.Shelf
+		err := row.Scan(&s.Slug, &s.IsPublic)
+		return s.Address(), err
 	})
 }
 
@@ -585,7 +585,7 @@ func (r *ShelfRepo) UnpublishAllForOwner(ctx context.Context, userID string) ([]
 }
 
 // SuggestShelf is the slim shape returned by SearchSuggest for the
-// autocomplete surfaces.
+// autocomplete surfaces. Slug is the shelf's address.
 type SuggestShelf struct {
 	Slug   string
 	Name   string
@@ -597,7 +597,7 @@ type SuggestShelf struct {
 // user_id WHERE clause.
 func (r *ShelfRepo) SearchSuggest(ctx context.Context, userID, q string, limit int) ([]SuggestShelf, error) {
 	const query = `
-		SELECT s.slug, s.name, s.accent
+		SELECT s.slug, s.is_public, s.name, s.accent
 		FROM shelves s
 		WHERE s.user_id = $1
 		  AND s.name ILIKE '%' || $2 || '%'
@@ -609,9 +609,9 @@ func (r *ShelfRepo) SearchSuggest(ctx context.Context, userID, q string, limit i
 		return nil, err
 	}
 	return collect(rows, nil, func(row scanner) (SuggestShelf, error) {
-		var s SuggestShelf
-		err := row.Scan(&s.Slug, &s.Name, &s.Accent)
-		return s, err
+		var s model.Shelf
+		err := row.Scan(&s.Slug, &s.IsPublic, &s.Name, &s.Accent)
+		return SuggestShelf{Slug: s.Address(), Name: s.Name, Accent: s.Accent}, err
 	})
 }
 

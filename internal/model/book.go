@@ -153,6 +153,19 @@ type Shelf struct {
 	OwnerName string
 }
 
+// SharedShelfPrefix is the namespace that tells a shared shelf from a
+// per-user shelf with the same slug (ADR-0017).
+const SharedShelfPrefix = "public:"
+
+// Address is what everything outside the database calls the shelf: its
+// slug, under SharedShelfPrefix when it is shared. Slug alone is the column.
+func (s Shelf) Address() string {
+	if s.IsPublic {
+		return SharedShelfPrefix + s.Slug
+	}
+	return s.Slug
+}
+
 // ShelfAccents is the palette picker used by shelf creation.
 var ShelfAccents = []string{"accent", "teal", "olive", "rust", "plum", "ochre", "forest", "brick"}
 

@@ -4,6 +4,7 @@ package repo_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -301,5 +302,60 @@ func TestSearchNarrowsByShelf(t *testing.T) {
 		if got := strings.Join(titles, " "); got != tc.want || total != tc.total {
 			t.Errorf("%s: got %q of %d, want %q of %d", tc.name, got, total, tc.want, tc.total)
 		}
+	}
+}
+
+// TestEveryAnswerGivesAShelfItsAddress — a shared shelf is `public:<slug>`
+// wherever it is named (ADR-0017). The book page and search used to say the
+// bare slug, so the book page showed a book as not on the very shelf it was
+// on, and a search result opened a shelf the client could not name.
+func TestEveryAnswerGivesAShelfItsAddress(t *testing.T) {
+	d := repotest.New(t)
+	ctx := context.Background()
+	sr := repo.NewShelfRepo(d)
+	u, err := repo.NewUserRepo(d).Create(ctx, "alice@example.com", "Alice", "hash", model.RoleAdmin)
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	lib, err := repo.NewLibraryRepo(d).CreateLibrary(ctx, "Lib", "library", "/tmp/lib", nil)
+	if err != nil {
+		t.Fatalf("create library: %v", err)
+	}
+	book, err := repo.NewBookRepo(d).Create(ctx, model.Book{LibraryID: lib.ID, Title: "Dune", Author: "Herbert", Format: "EPUB"})
+	if err != nil {
+		t.Fatalf("create book: %v", err)
+	}
+	for _, name := range []string{"Picks private", "Picks shared"} {
+		sh, err := sr.Create(ctx, u.ID, name, "accent", "library", nil)
+		if err != nil {
+			t.Fatalf("create shelf: %v", err)
+		}
+		if err := sr.AddBook(ctx, u.ID, sh.Slug, book.ID); err != nil {
+			t.Fatalf("add book: %v", err)
+		}
+	}
+	if _, err := sr.SetPublic(ctx, u.ID, "picks-shared", true); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	want := []string{"picks-private", "public:picks-shared"}
+
+	onBook, err := sr.ShelfSlugsForBook(ctx, u.ID, book.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(onBook)
+	if !slices.Equal(onBook, want) {
+		t.Errorf("shelves of a book = %v, want %v", onBook, want)
+	}
+	found, err := sr.SearchSuggest(ctx, u.ID, "picks", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{}
+	for _, s := range found {
+		got = append(got, s.Slug)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("shelves found = %v, want %v", got, want)
 	}
 }

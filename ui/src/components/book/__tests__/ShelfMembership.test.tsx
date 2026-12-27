@@ -8,8 +8,8 @@ import { ShelfMembership } from "@/components/book/ShelfMembership"
 
 const shelves = [
   { id: "1", name: "Mine", slug: "mine", accent: "", icon: "library", bookCount: 2, isSmart: false, isPublic: false, createdAt: "2026-01-01T00:00:00Z" },
-  { id: "2", name: "Mine Shared", slug: "mine-shared", accent: "", icon: "library", bookCount: 5, isSmart: false, isPublic: true, createdAt: "2026-01-01T00:00:00Z" },
-  { id: "3", name: "Top Picks", slug: "top-picks", accent: "", icon: "library", bookCount: 9, isSmart: false, isPublic: true, ownerName: "admin", createdAt: "2026-01-01T00:00:00Z" },
+  { id: "2", name: "Mine Shared", slug: "public:mine-shared", accent: "", icon: "library", bookCount: 5, isSmart: false, isPublic: true, createdAt: "2026-01-01T00:00:00Z" },
+  { id: "3", name: "Top Picks", slug: "public:top-picks", accent: "", icon: "library", bookCount: 9, isSmart: false, isPublic: true, ownerName: "admin", createdAt: "2026-01-01T00:00:00Z" },
 ]
 
 beforeEach(() => {
@@ -61,4 +61,18 @@ it("never offers someone else's shared shelf in the picker", async () => {
   await waitFor(() => expect(screen.getByText("Mine")).toBeTruthy())
   expect(screen.getByText("Mine Shared")).toBeTruthy()
   expect(screen.queryByText("Top Picks")).toBeNull()
+})
+
+// The book and the shelf list name a shared shelf the same way, so being on
+// it shows. With two spellings the book looked as if it was on no shelf.
+it("shows a book on the viewer's own shared shelf", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const book = { id: "b1", shelves: ["public:mine-shared"] } as unknown as BookDetail
+  render(
+    <QueryClientProvider client={client}>
+      <ShelfMembership book={book} />
+    </QueryClientProvider>
+  )
+  expect(await screen.findByText("Mine Shared")).toBeTruthy()
+  expect(screen.getByText("1 · 2 avail")).toBeTruthy()
 })
