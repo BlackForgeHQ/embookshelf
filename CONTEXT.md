@@ -200,7 +200,7 @@ A logical collection of books pinned to one Backend via `libraries.backend_id` a
 - `kind=local` (default) — **managed**: filesystem path is auto-derived as `${DATA_PATH}/libraries/{slug}/`; the directory is created at library-create time (`os.MkdirAll`, idempotent — pre-staged folders are re-adopted). Operator does not pick the path. Existing libraries created before this convention keep their explicit paths; only new libraries are managed.
 - `kind=s3` — backend-managed: prefix `libraries/{slug}/` inside the shared S3 bucket; symmetric naming with the local layout.
 
-Library deletion: `?purge=true` query param deletes the on-disk folder (local) or the bucket prefix (s3). Default off — files preserved on row delete.
+Library deletion: `?purge=true` query param deletes the Library's files too. Default off — files preserved on row delete. What counts as the Library's own is `LibraryService.planPurge`'s answer, settled before the row goes: an s3 Library owns its whole bucket prefix (refused while another Library shares the Backend), a local one owns the files its Books have on record and the sidecars beside them. Anything else in a local folder is the user's, and a local Backend is rooted at `/`, so a purge never lists one.
 
 ### LibraryStore
 

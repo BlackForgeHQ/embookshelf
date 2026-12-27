@@ -16,8 +16,7 @@ import (
 )
 
 // newLibSvc is a helper that wires up a LibraryService backed by the
-// provided test DB. deps.Resolver is intentionally left nil (purge
-// tests will override it in their own helper).
+// provided test DB. Purge tests build their own (library_purge_test.go).
 func newLibSvc(t *testing.T, deps service.LibraryServiceDeps) *service.LibraryService {
 	t.Helper()
 	d := repotest.New(t)
