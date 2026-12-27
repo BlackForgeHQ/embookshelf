@@ -4,8 +4,10 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/blackforge/embookshelf/internal/jobs"
 	"github.com/blackforge/embookshelf/internal/model"
 )
 
@@ -106,5 +108,110 @@ func TestStartWritesRunningBeforeItDispatches(t *testing.T) {
 	if order[0] != "state" {
 		t.Errorf("order = %v, want the running write before the first dispatch — "+
 			"a segment landing mid-dispatch must not be overwritten", order)
+	}
+}
+
+// A finalize that overlapped the one which finished finds staging already
+// cleaned and reports a failure. The run it reports on has its file, and a
+// ready run marked failed cannot be retried: the audio it was made from is
+// gone.
+func TestFailRunLeavesAConcludedRunAlone(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range model.TerminalStates() {
+		h := newAdvanceHarness(t, model.Audiobook{BookID: "b1", State: state}, model.AudiobookCoverage{Total: 3, Done: 3})
+		if err := h.svc.FailRun(context.Background(), "b1", "read staged segment 0: no such file"); err != nil {
+			t.Fatalf("FailRun on a %s run: %v", state, err)
+		}
+		if h.store.state != "" || len(h.published) != 0 {
+			t.Errorf("a %s run moved to %q and published %v", state, h.store.state, h.published)
+		}
+	}
+}
+
+// A cancel that did not land has stopped nothing, so it says so and keeps
+// the staged audio the run is still going to need.
+func TestCancelKeepsStagingWhenItDidNotLand(t *testing.T) {
+	t.Parallel()
+
+	for name, arrange := range map[string]func(*fakeAudiobookStore){
+		"the write failed":         func(f *fakeAudiobookStore) { f.transitionErr = errors.New("db unavailable") },
+		"finalize concluded first": func(f *fakeAudiobookStore) { f.state = model.AudiobookReady },
+	} {
+		h := newAdvanceHarness(t, running("b1"), model.AudiobookCoverage{Total: 3, Done: 3})
+		swept := 0
+		h.svc.d.SweepStaging = func(string) { swept++ }
+		arrange(h.store)
+
+		if err := h.svc.Cancel(context.Background(), "b1"); err == nil {
+			t.Errorf("%s: Cancel reported success", name)
+		}
+		if swept != 0 {
+			t.Errorf("%s: Cancel swept the staged audio", name)
+		}
+	}
+}
+
+// The worker clears staging once the narration is recorded, so a write
+// that failed has to reach it.
+func TestNarrationAssembledReportsAFailedWrite(t *testing.T) {
+	t.Parallel()
+
+	h := newAdvanceHarness(t, running("b1"), model.AudiobookCoverage{Total: 3, Done: 3})
+	h.store.transitionErr = errors.New("db unavailable")
+	if err := h.svc.NarrationAssembled(context.Background(), "b1", "file-1", 90_000); err == nil {
+		t.Fatal("NarrationAssembled reported success for a run it did not mark ready")
+	}
+}
+
+// A run that failed at finalize is retried by finalizing again. The run has
+// to be live for that finalize to conclude it.
+func TestRetryReopensARunThatFailedAtFinalize(t *testing.T) {
+	t.Parallel()
+
+	h := newAdvanceHarness(t, model.Audiobook{BookID: "b1", State: model.AudiobookFailed, Generation: 4},
+		model.AudiobookCoverage{Total: 3, Done: 3})
+	if err := h.svc.Retry(context.Background(), "b1"); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	if len(h.enq.args) != 1 || h.enq.args[0] != (jobs.AudiobookFinalizeArgs{BookID: "b1", Generation: 4}) {
+		t.Fatalf("queued %+v, want this run's finalize", h.enq.args)
+	}
+	if err := h.svc.NarrationAssembled(context.Background(), "b1", "file-1", 90_000); err != nil {
+		t.Fatalf("NarrationAssembled: %v", err)
+	}
+	if h.store.state != model.AudiobookReady {
+		t.Errorf("state = %q after the retried finalize, want ready", h.store.state)
+	}
+}
+
+// A segment whose job the queue gave up on leaves the run running with
+// nothing working on it. Retry is the way back (ADR-0032); the segments
+// still in flight are not queued twice, because the job is exclusive.
+func TestRetryPicksUpARunStuckAtRunning(t *testing.T) {
+	t.Parallel()
+
+	h := newAdvanceHarness(t, running("b1"), model.AudiobookCoverage{Total: 3, Done: 2})
+	h.store.unfinished = []model.AudiobookSegment{{Seq: 2, State: model.SegmentRunning}}
+	if err := h.svc.Retry(context.Background(), "b1"); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	if segs := h.enq.segments(); len(segs) != 1 || segs[0].Seq != 2 {
+		t.Errorf("queued %v, want segment 2", segs)
+	}
+}
+
+// A canceled run's audio is gone and the user said stop.
+func TestRetryRefusesACanceledRun(t *testing.T) {
+	t.Parallel()
+
+	h := newAdvanceHarness(t, model.Audiobook{BookID: "b1", State: model.AudiobookCanceled},
+		model.AudiobookCoverage{Total: 3, Done: 1})
+	h.store.unfinished = []model.AudiobookSegment{{Seq: 2, State: model.SegmentPending}}
+	if err := h.svc.Retry(context.Background(), "b1"); err == nil {
+		t.Error("Retry accepted a canceled run")
+	}
+	if len(h.enq.args) != 0 {
+		t.Errorf("queued %+v for a canceled run", h.enq.args)
 	}
 }

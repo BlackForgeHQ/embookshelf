@@ -217,6 +217,9 @@ func (s *AudiobookService) DeleteNarration(ctx context.Context, book model.Book)
 	if err := s.d.Store.Delete(ctx, book.ID); err != nil {
 		return fmt.Errorf("delete narration: %w", err)
 	}
+	// The next run starts counting generations again, so audio left here
+	// would sit at the new run's paths and be taken for its own.
+	s.d.SweepStaging(book.ID)
 
 	if run.FileID != nil {
 		fileID := *run.FileID

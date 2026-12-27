@@ -32,6 +32,7 @@ type stateWrite struct {
 }
 
 type fakeFinalizeRuns struct {
+	readyErr error
 	run      model.Audiobook
 	segments []model.AudiobookSegment
 	states   []stateWrite
@@ -68,6 +69,9 @@ func (f *fakeFinalizeRuns) SetState(_ context.Context, _ string, state model.Aud
 // NarrationAssembled stands in for AudiobookService: the worker reports
 // that it has the file and the service decides the state (#210).
 func (f *fakeFinalizeRuns) NarrationAssembled(_ context.Context, _, fileID string, totalMS int64) error {
+	if f.readyErr != nil {
+		return f.readyErr
+	}
 	f.ready = &readyWrite{FileID: fileID, TotalMS: totalMS}
 	return nil
 }
@@ -364,5 +368,38 @@ func TestFinalizeEmbedsTheSuppliedCover(t *testing.T) {
 	}
 	if !bytes.Contains(tag, []byte("APIC")) || !bytes.Contains(tag, []byte(coverBytes)) {
 		t.Error("the cover never reached the finished file's ID3 tag")
+	}
+}
+
+// Clearing staging before the run is marked ready would leave a run with
+// neither its audio nor a way to assemble it again.
+func TestFinalizeKeepsStagingWhenReadyCouldNotBeSaved(t *testing.T) {
+	h := newFinalizeHarness(t)
+	h.runs.readyErr = errors.New("db unavailable")
+
+	if err := h.run(); err == nil {
+		t.Fatal("AudiobookFinalize reported success, so the queue will not try again")
+	}
+	if !h.stagingExists() {
+		t.Error("staging was cleared for a run that is not ready")
+	}
+}
+
+// A finalize left over from a run that has been replaced must not touch the
+// one that replaced it, nor one that has already failed.
+func TestFinalizeIgnoresARunItWasNotQueuedFor(t *testing.T) {
+	for name, run := range map[string]model.Audiobook{
+		"replaced": {BookID: "b1", State: model.AudiobookRunning, Generation: 7},
+		"failed":   {BookID: "b1", State: model.AudiobookFailed},
+	} {
+		h := newFinalizeHarness(t)
+		h.runs.run = run
+		if err := h.run(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if h.recorded != 0 || h.published != 0 || !h.stagingExists() {
+			t.Errorf("%s: recorded=%d published=%d staging=%v, want it left alone",
+				name, h.recorded, h.published, h.stagingExists())
+		}
 	}
 }

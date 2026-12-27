@@ -95,7 +95,7 @@ func (*GoogleBooks) ConfigSchema() []ConfigField {
 func (g *GoogleBooks) Search(ctx context.Context, q Query) ([]Match, error) {
 	queryStr := buildGoogleQuery(q)
 	if queryStr == "" {
-		return nil, nil
+		return nil, ErrNotAsked
 	}
 	max := g.MaxResults
 	if max <= 0 {

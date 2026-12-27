@@ -1,5 +1,5 @@
 import { api } from "./client"
-import { booksQueryKey, librariesQueryKey, shelvesQueryKey } from "./books"
+import { collectionChanged } from "./facts"
 import { defineMutation } from "./mutation"
 import { defineQuery } from "./query"
 import type { BookDetail } from "./books"
@@ -201,15 +201,8 @@ export const approveBookDrop = defineMutation({
     )
     return book
   },
-  // Approve flips the queue row to imported, materialises a books row,
-  // and bumps library counts. Unshelved is recomputed from shelves so
-  // the sidebar entry refreshes too.
-  invalidates: [
-    bookdropQueryKey,
-    booksQueryKey(),
-    librariesQueryKey,
-    shelvesQueryKey,
-  ],
+  // The queue row flips to imported, and a book arrives.
+  invalidates: () => [bookdropQueryKey, ...collectionChanged()],
 })
 
 export const rejectBookDrop = defineMutation({

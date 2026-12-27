@@ -43,14 +43,21 @@ type BookDropAutoEnrichDeps struct {
 	Enrich *service.EnrichmentService
 }
 
+// maxAutoEnrichAttempts is how often one book's gap-fill is tried. River
+// waits attempt^4 seconds in between, so eight tries cover a bit more than
+// an hour.
+const maxAutoEnrichAttempts = 8
+
 // BookDropAutoEnrich runs Auto-enrich for one freshly approved book.
 //
 // Errors are returned so River retries them: a provider or a database
 // that was down when the job first ran is usually up a backoff later,
 // which is the durability an inline call in the approve request could
-// never offer. A book deleted between approve and dispatch is terminal,
-// not a failure — there is nothing left to enrich.
-func BookDropAutoEnrich(ctx context.Context, a jobs.BookDropAutoEnrichArgs, deps BookDropAutoEnrichDeps) error {
+// never offer. Not for River's full three weeks, though: an instance that
+// cannot reach any provider at all would carry a job per approved book. A
+// book deleted between approve and dispatch is terminal, not a failure —
+// there is nothing left to enrich.
+func BookDropAutoEnrich(ctx context.Context, a jobs.BookDropAutoEnrichArgs, attempt jobs.Attempt, deps BookDropAutoEnrichDeps) error {
 	if deps.Books == nil || deps.Enrich == nil {
 		return errors.New("auto-enrich: worker not configured")
 	}
@@ -63,6 +70,9 @@ func BookDropAutoEnrich(ctx context.Context, a jobs.BookDropAutoEnrichArgs, deps
 		return fmt.Errorf("auto-enrich: load book %s: %w", a.BookID, err)
 	}
 	applied, err := deps.Enrich.AutoEnrich(ctx, book)
+	if err != nil && attempt.Number >= maxAutoEnrichAttempts {
+		return fmt.Errorf("auto-enrich %s: giving up: %w (%w)", a.BookID, err, jobs.ErrDoNotRetry)
+	}
 	if err != nil {
 		return fmt.Errorf("auto-enrich %s: %w", a.BookID, err)
 	}

@@ -1,5 +1,5 @@
 import { api } from "./client"
-import { bookQueryKey } from "./books"
+import { narrationChanged } from "./facts"
 import { defineMutation } from "./mutation"
 import { defineQuery } from "./query"
 
@@ -89,7 +89,7 @@ export const retryAudiobook = defineMutation({
 export const deleteAudiobook = defineMutation({
   fn: (id: string): Promise<void> =>
     api<void>(`/api/v1/books/${id}/audiobook`, { method: "DELETE" }),
-  invalidates: (id) => [bookAudiobookQueryKey(id), bookQueryKey(id)],
+  invalidates: (id) => narrationChanged(id),
 })
 
 // narrationUrl is the audio rendition's source. books.format names the
@@ -144,12 +144,19 @@ export const saveAudiobookSettings = defineMutation({
       method: "PUT",
       body: JSON.stringify(cfg),
     }),
-  invalidates: [audiobookSettingsQueryKey],
+  // The engine decides which voices there are and what a book costs.
+  invalidates: () => [
+    audiobookSettingsQueryKey,
+    audiobookVoicesQueryKey,
+    audiobookEstimatesQueryKey,
+  ],
 })
 
 export type AudiobookVoice = { id: string; label: string }
 
 export const audiobookVoicesQueryKey = ["audiobook-voices"] as const
+/** Every book's estimate. */
+export const audiobookEstimatesQueryKey = ["audiobook-estimate"] as const
 
 export const audiobookSettingsQuery = defineQuery({
   key: audiobookSettingsQueryKey,
@@ -171,7 +178,7 @@ export const bookAudiobookQuery = (id: string) =>
 // page view — the call site enables it only once the reader has asked.
 export const audiobookEstimateQuery = (id: string) =>
   defineQuery({
-    key: ["audiobook-estimate", id] as const,
+    key: [...audiobookEstimatesQueryKey, id] as const,
     fn: () => fetchAudiobookEstimate(id),
     staleTime: 60_000,
   })

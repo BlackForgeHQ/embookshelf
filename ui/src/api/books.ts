@@ -1,4 +1,5 @@
 import { api } from "./client"
+import { bookChanged, collectionChanged, shelvesChanged } from "./facts"
 import { defineMutation } from "./mutation"
 import { defineQuery } from "./query"
 
@@ -165,6 +166,8 @@ export type BooksQuery = {
   format?: Array<string> // joined with commas on the wire
   sort?: "title" | "author" | "recent" | "year" | "rating"
   unshelved?: boolean
+  /** How many to return; the server's own default is 500. */
+  limit?: number
 }
 
 function buildBooksPath(params: BooksQuery): string {
@@ -177,6 +180,7 @@ function buildBooksPath(params: BooksQuery): string {
   }
   if (params.sort) qs.set("sort", params.sort)
   if (params.unshelved) qs.set("unshelved", "1")
+  if (params.limit) qs.set("limit", String(params.limit))
   const query = qs.toString()
   return query ? `/api/v1/books?${query}` : "/api/v1/books"
 }
@@ -254,7 +258,7 @@ export const patchBook = defineMutation({
     )
     return book
   },
-  invalidates: (args) => [bookQueryKey(args.id), booksQueryKey()],
+  invalidates: (args) => bookChanged(args.id),
 })
 
 // deleteBook hard-deletes a book (and its cover + source file). Admin-only
@@ -262,7 +266,7 @@ export const patchBook = defineMutation({
 export const deleteBook = defineMutation({
   fn: (id: string): Promise<void> =>
     api<void>(`/api/v1/books/${id}`, { method: "DELETE" }),
-  invalidates: (id) => [bookQueryKey(id), booksQueryKey(), librariesQueryKey],
+  invalidates: (id) => [bookQueryKey(id), ...collectionChanged()],
 })
 
 // updateProgress is called from reader event handlers and timers, not
@@ -297,11 +301,7 @@ export const addBookToShelf = defineMutation({
       `/api/v1/books/${args.bookId}/shelves/${encodeURIComponent(args.shelfSlug)}`,
       { method: "POST" }
     ),
-  invalidates: (args) => [
-    bookQueryKey(args.bookId),
-    booksQueryKey(),
-    shelvesQueryKey,
-  ],
+  invalidates: () => shelvesChanged(),
 })
 
 export const removeBookFromShelf = defineMutation({
@@ -310,11 +310,7 @@ export const removeBookFromShelf = defineMutation({
       `/api/v1/books/${args.bookId}/shelves/${encodeURIComponent(args.shelfSlug)}`,
       { method: "DELETE" }
     ),
-  invalidates: (args) => [
-    bookQueryKey(args.bookId),
-    booksQueryKey(),
-    shelvesQueryKey,
-  ],
+  invalidates: () => shelvesChanged(),
 })
 
 // Stable query keys — share them across components so a mutation can
@@ -324,6 +320,8 @@ export const shelvesQueryKey = ["shelves"] as const
 export const booksQueryKey = (params: BooksQuery = {}) =>
   ["books", params] as const
 export const bookQueryKey = (id: string) => ["book", id] as const
+/** Every book's detail, whichever are loaded. */
+export const bookDetailsQueryKey = ["book"] as const
 
 export const librariesQuery = defineQuery({
   key: librariesQueryKey,
@@ -363,7 +361,7 @@ export const createShelf = defineMutation({
     })
     return shelf
   },
-  invalidates: [shelvesQueryKey],
+  invalidates: () => shelvesChanged(),
 })
 
 // createSmartShelf attaches a rule on creation — the backend switches on
@@ -386,7 +384,7 @@ export const createSmartShelf = defineMutation({
     })
     return shelf
   },
-  invalidates: [shelvesQueryKey],
+  invalidates: () => shelvesChanged(),
 })
 
 // updateShelf lets callers rename + recolor + (for smart shelves) edit
@@ -412,7 +410,7 @@ export const updateShelf = defineMutation({
     )
     return shelf
   },
-  invalidates: [shelvesQueryKey],
+  invalidates: () => shelvesChanged(),
 })
 
 export const deleteShelf = defineMutation({
@@ -420,7 +418,7 @@ export const deleteShelf = defineMutation({
     api<void>(`/api/v1/shelves/${encodeURIComponent(slug)}`, {
       method: "DELETE",
     }),
-  invalidates: [shelvesQueryKey],
+  invalidates: () => shelvesChanged(),
 })
 
 // publishShelf flips a shelf's is_public flag. Admin-only at the
@@ -437,9 +435,7 @@ export const publishShelf = defineMutation({
     )
     return shelf
   },
-  // Public flag toggles change shelf membership visibility; bust the
-  // shelves list and the books-on-this-shelf query.
-  invalidates: (args) => [shelvesQueryKey, booksQueryKey({ shelf: args.slug })],
+  invalidates: () => shelvesChanged(),
 })
 
 // Cover URL helper — the <img> tag fetches directly from this path; no

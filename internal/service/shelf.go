@@ -12,10 +12,6 @@ import (
 	"github.com/blackforge/embookshelf/internal/sse"
 )
 
-// PublicSlugPrefix is the URL/API namespace that disambiguates a public
-// shelf from a per-user shelf with the same slug. See ADR-0017.
-const PublicSlugPrefix = "public:"
-
 // ErrShelfPublishForbidden is returned when a non-admin tries to flip a
 // shelf's is_public flag. Admins can only publish their own shelves;
 // the repo layer enforces ownership separately via ErrNotFound.
@@ -30,14 +26,10 @@ func NewShelfService(r *repo.ShelfRepo, hub *sse.Hub) *ShelfService {
 	return &ShelfService{repo: r, hub: hub}
 }
 
-// SplitPublicSlug returns (bareSlug, isPublic). When the input begins
-// with "public:" the prefix is stripped and isPublic is true. The
-// returned bare slug is what the repo's slug column holds.
-func SplitPublicSlug(slug string) (string, bool) {
-	if strings.HasPrefix(slug, PublicSlugPrefix) {
-		return strings.TrimPrefix(slug, PublicSlugPrefix), true
-	}
-	return slug, false
+// SplitPublicSlug reads a shelf address (model.Shelf.Address) back into
+// the bare slug the repo's column holds and whether it named a shared shelf.
+func SplitPublicSlug(address string) (string, bool) {
+	return strings.CutPrefix(address, model.SharedShelfPrefix)
 }
 
 // List returns every shelf visible to the user — own shelves plus all
@@ -65,27 +57,11 @@ func (s *ShelfService) List(ctx context.Context, userID string) ([]model.Shelf, 
 	return shelves, nil
 }
 
-// Books returns the books on a shelf. A `public:<slug>` argument routes
-// to the public lookup (no user_id filter); a bare slug stays scoped to
-// the user's own shelves.
-func (s *ShelfService) Books(ctx context.Context, userID, slug, sort string) ([]model.Book, error) {
-	if bare, isPublic := SplitPublicSlug(slug); isPublic {
-		// Confirm the public shelf actually exists (and isn't a stale
-		// link to an un-published row) so callers get a 404 instead of
-		// an empty list.
-		if _, err := s.repo.GetPublicBySlug(ctx, bare); err != nil {
-			return nil, err
-		}
-		return s.repo.BooksInPublicShelf(ctx, userID, bare, sort)
-	}
-	return s.repo.BooksInShelfForUser(ctx, userID, slug, sort)
-}
-
-// GetMeta resolves a shelf slug (public-prefixed or bare) to its row
-// for the public-shelf detail surfaces. Used where the shelf-books
-// endpoint needs to surface the shelf's display name / owner alongside
-// the books list.
-func (s *ShelfService) GetMeta(ctx context.Context, userID, slug string) (model.Shelf, error) {
+// Find resolves a shelf slug to its row, for a listing to narrow by
+// (model.SearchParams.Shelf). This is where visibility is decided
+// (ADR-0017): `public:<slug>` reaches any shared shelf, a bare slug only
+// the user's own. Neither is an ErrNotFound.
+func (s *ShelfService) Find(ctx context.Context, userID, slug string) (model.Shelf, error) {
 	if bare, isPublic := SplitPublicSlug(slug); isPublic {
 		return s.repo.GetPublicBySlug(ctx, bare)
 	}
@@ -166,6 +142,8 @@ func (s *ShelfService) RemoveBook(ctx context.Context, userID, slug, bookID stri
 	return nil
 }
 
+// SlugsForBook returns the addresses of the user's regular shelves that
+// hold a book.
 func (s *ShelfService) SlugsForBook(ctx context.Context, userID, bookID string) ([]string, error) {
 	return s.repo.ShelfSlugsForBook(ctx, userID, bookID)
 }
@@ -216,12 +194,12 @@ func (s *ShelfService) broadcastPublicUpdated(slug string) {
 	if s.hub == nil {
 		return
 	}
-	_ = s.hub.Publish(sse.SharedShelfUpdated{Slug: PublicSlugPrefix + slug})
+	_ = s.hub.Publish(sse.SharedShelfUpdated{Slug: model.SharedShelfPrefix + slug})
 }
 
 func (s *ShelfService) broadcastPublicRemoved(slug string) {
 	if s.hub == nil {
 		return
 	}
-	_ = s.hub.Publish(sse.SharedShelfRemoved{Slug: PublicSlugPrefix + slug})
+	_ = s.hub.Publish(sse.SharedShelfRemoved{Slug: model.SharedShelfPrefix + slug})
 }

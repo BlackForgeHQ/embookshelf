@@ -104,7 +104,8 @@ export const saveReadingGuideSettings = defineMutation({
       method: "PUT",
       body: JSON.stringify(cfg),
     }),
-  invalidates: [readingGuideSettingsQueryKey],
+  // How much of a book is sent decides what a run costs.
+  invalidates: () => [readingGuideSettingsQueryKey, guideEstimateQueryKey],
 })
 
 // GuideRunEstimate is a ceiling, not a prediction — it assumes every

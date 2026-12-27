@@ -22,6 +22,8 @@ The cost is that machinery built for *ingested* files now points at a file we sy
 
 `book_audiobooks.source_content_hash` records the EPUB the narration was made from. When it no longer matches that book's current EPUB, the UI says the audiobook was generated from an older copy rather than quietly implying it is current. Nothing is invalidated automatically — see §4.
 
+*Amended (2026-12-27).* A different hash meant a different text only until ADR-0001 started writing edits into the book's own file: fixing a typo in the description then told the user to pay for the narration again. The writer now vouches for its own rewrite. `FileRepo.RecordRewrite` stamps the file's new hash and moves `source_content_hash` along with it, for the narration and both renditions, wherever it named the bytes that were just replaced. Those bytes are hashed from storage, not read off the `files` row, so a file someone swapped on disk still counts as a new source. The question callers ask is still only "stale?".
+
 ### 3. `books.format` stays the primary format; the reader dispatches on a selected rendition
 
 `books.format` is a denormalised cache of the *primary* format, and `EPUB` outranks `MP3` in the priority chain, so a narrated EPUB stays `format = EPUB`. Flipping it to `MP3` would have made everything downstream work with no code change — `service.primaryFile` would return the MP3, `read.$id.tsx` would open `AudioReader`, the library card would show an audiobook. It was rejected because it is destructive: the book stops being readable as text, the in-file metadata embed retargets to a format with no embed path, and Send-to-Kindle's eligible-format gate turns the button off. Generating audio must not take the book away.

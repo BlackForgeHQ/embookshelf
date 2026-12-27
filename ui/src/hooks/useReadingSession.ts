@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { useQueryClient } from "@tanstack/react-query"
 
+import type { BookDetail } from "@/api/books"
 import type { Locator } from "@/lib/locator"
-import { updateProgress } from "@/api/books"
+import { bookQueryKey, updateProgress } from "@/api/books"
+import { bookChanged } from "@/api/facts"
 import { encodeLocator } from "@/lib/locator"
+import { renditionForLocator, resumeFieldFor } from "@/lib/resume"
 import { paths } from "@/lib/routes"
 import { useAppRouter } from "@/lib/navigation"
 
@@ -16,32 +20,24 @@ export type ReadingPhase = "opening" | "open" | "failed"
  * How far through the book the reader is (0-1), and where that is. `at`
  * is null until there is a place to point at.
  */
-export type ReadingPosition = {
+export type ReadingPosition<TAt extends Locator = Locator> = {
   progress: number
-  at: Locator | null
+  at: TAt | null
 }
 
-/**
- * A position waiting to be written.
- *
- * Held encoded rather than as a Locator, because encoding is what the
- * write does and doing it once at report time keeps the held value the
- * same shape the debounce, the ceiling and the exits all ship.
- */
-type PendingPosition = {
-  progress: number
-  token: string
-}
+/** A position waiting to be written. */
+type PendingPosition = { progress: number; at: Locator }
 
-export type UseReadingSessionOptions = {
+export type UseReadingSessionOptions<TAt extends Locator> = {
   /** The book being read. Writes and the exit route both key off it. */
   bookId: string
   /**
    * Where the book was left. Required, because it is what the shell shows
    * until the renderer knows better, and a shell that made up its own
    * answer is how a half-read book came to open on an empty bar (#472).
+   * Read once, when the sitting begins; `start` is what became of it.
    */
-  saved: ReadingPosition
+  saved: ReadingPosition<TAt>
   /**
    * How long to hold a position before writing. Readers emit progress far
    * faster than it's worth writing: page turns land every few seconds,
@@ -87,6 +83,11 @@ const MAX_HOLD_MS = 20_000
  * and a contract restated at four call sites is one the interface is not
  * carrying (#205).
  *
+ * The renderer opens at `start`, which does not change for the whole
+ * sitting. The book's own saved position does, because this module moves it:
+ * a write goes to the server and to the app's cached copy of the book, so
+ * the next sitting starts where this one stopped.
+ *
  * The state lasts one mount: another book is another session, which the
  * reader route's `key` sees to.
  *
@@ -99,17 +100,19 @@ const MAX_HOLD_MS = 20_000
  *   - **unmount** — the backstop, which fires mid-teardown and is why
  *     exit does not rely on it
  */
-export function useReadingSession({
+export function useReadingSession<TAt extends Locator>({
   bookId,
   saved,
   debounceMs = PAGE_DEBOUNCE_MS,
-}: UseReadingSessionOptions) {
+}: UseReadingSessionOptions<TAt>) {
   const router = useAppRouter()
+  const queryClient = useQueryClient()
 
   const [phase, setPhase] = useState<ReadingPhase>("opening")
-  const [position, setPosition] = useState(saved)
+  const [start] = useState(saved.at)
+  const [position, setPosition] = useState<ReadingPosition>(saved)
   // The same position, for `report` to read without changing identity.
-  const positionRef = useRef(saved)
+  const positionRef = useRef<ReadingPosition>(saved)
 
   const pendingRef = useRef<PendingPosition | null>(null)
   const timerRef = useRef<number | null>(null)
@@ -143,6 +146,9 @@ export function useReadingSession({
     }
   }, [])
 
+  // Whether the reader is still on screen when a write lands.
+  const mountedRef = useRef(false)
+
   /**
    * Writes any held position now. No-op when nothing is pending, which
    * is what makes every exit below safe to fire more than once.
@@ -152,10 +158,32 @@ export function useReadingSession({
     cancelCeiling()
     const snapshot = pendingRef.current
     pendingRef.current = null
-    if (snapshot) {
-      void updateProgress(bookRef.current, snapshot.progress, snapshot.token)
-    }
-  }, [cancelCeiling, cancelTimer])
+    if (!snapshot) return
+
+    const id = bookRef.current
+    const { progress, at } = snapshot
+    const token = encodeLocator(at)
+    // The cached book first: whatever opens it next may not wait for the
+    // server.
+    queryClient.setQueryData<BookDetail>(
+      bookQueryKey(id),
+      (book) =>
+        book && {
+          ...book,
+          progress,
+          [resumeFieldFor(renditionForLocator(at))]: token,
+        }
+    )
+    void updateProgress(id, progress, token).then(() => {
+      // Everything else that shows how far a book is read, and the book
+      // itself, for a page that reloaded it while the write was on its way.
+      // Only marked while the book is being read, or every page turn would
+      // fetch it.
+      const refetchType = mountedRef.current ? "none" : "active"
+      for (const queryKey of bookChanged(id))
+        void queryClient.invalidateQueries({ queryKey, refetchType })
+    })
+  }, [cancelCeiling, cancelTimer, queryClient])
 
   /** The renderer has the book and can show it. */
   const opened = useCallback(() => setPhase("open"), [])
@@ -184,10 +212,7 @@ export function useReadingSession({
       const next = { progress: progress ?? positionRef.current.progress, at }
       positionRef.current = next
       setPosition(next)
-      pendingRef.current = {
-        progress: next.progress,
-        token: encodeLocator(at),
-      }
+      pendingRef.current = next
 
       // Latest-wins, but not for longer than the ceiling. The debounce
       // restarts on every call; this one does not, which is what makes
@@ -233,19 +258,15 @@ export function useReadingSession({
   }, [write])
 
   // Backstop for a session too short to close a single debounce window.
-  // Effects run cleanup on unmount only for an empty dep list, and the
-  // refs it touches are stable, so nothing here goes stale.
+  // `write` keeps one identity for the life of the mount, so this runs on
+  // unmount only.
   useEffect(() => {
+    mountedRef.current = true
     return () => {
-      cancelTimer()
-      cancelCeiling()
-      const snapshot = pendingRef.current
-      pendingRef.current = null
-      if (snapshot) {
-        void updateProgress(bookRef.current, snapshot.progress, snapshot.token)
-      }
+      mountedRef.current = false
+      write()
     }
-  }, [cancelCeiling, cancelTimer])
+  }, [write])
 
-  return { phase, position, opened, fail, report, settle, exit }
+  return { phase, start, position, opened, fail, report, settle, exit }
 }

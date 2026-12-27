@@ -141,11 +141,14 @@ export function ProvidersPanel() {
               onToggle={(enabled) =>
                 patchMut.mutate({ id: p.id, patch: { enabled } })
               }
-              onSaveConfig={(config) =>
+              onSaveConfig={(config, landed) =>
                 patchMut.mutate(
                   { id: p.id, patch: { config } },
                   {
-                    onSuccess: () => toast.success(`${p.name} config saved.`),
+                    onSuccess: () => {
+                      landed()
+                      toast.success(`${p.name} config saved.`)
+                    },
                   }
                 )
               }
@@ -241,7 +244,8 @@ function ProviderRow({
   total: number
   busy: boolean
   onToggle: (enabled: boolean) => void
-  onSaveConfig: (config: Record<string, unknown>) => void
+  /** The save belongs to the list, so the list says when it landed. */
+  onSaveConfig: (config: Record<string, unknown>, landed: () => void) => void
   onMoveUp: () => void
   onMoveDown: () => void
 }) {
@@ -397,14 +401,9 @@ function ProviderRow({
               type="button"
               size="sm"
               disabled={!dirty || busy}
-              onClick={() => {
-                onSaveConfig(formToConfig(schema, values))
-                // Settled on submit rather than on the response: the save
-                // belongs to the list, not the row, so the row cannot see
-                // it land. A rejected save leaves the typed values on
-                // screen, which is what a retry needs.
-                draft.settle()
-              }}
+              onClick={() =>
+                onSaveConfig(formToConfig(schema, values), draft.submit())
+              }
             >
               Save config
             </Button>

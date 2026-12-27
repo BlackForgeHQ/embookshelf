@@ -85,11 +85,17 @@ func AudiobookFinalize(ctx context.Context, a jobs.AudiobookFinalizeArgs, deps F
 	if err != nil {
 		return fmt.Errorf("load audiobook %s: %w", a.BookID, err)
 	}
-	// A sealed run is one nothing may add to, and assembling a file for it
-	// is adding to it. The membership is the model's (#252); which of the
-	// two sealed states this is still matters here, because they differ in
-	// what happens to the bytes.
-	if run.State.Sealed() {
+	// Queued for a run that has since been replaced. Its successor asks for
+	// its own.
+	if run.Generation != a.Generation {
+		return nil
+	}
+	// Only a live run can be marked ready, so assembling a file for any
+	// other would be work with nowhere to go. A failed one is reopened by
+	// Retry before this is queued. The membership is the model's (#252);
+	// which state this is still matters, because they differ in what
+	// happens to the bytes.
+	if run.State.Terminal() {
 		if run.State == model.AudiobookCanceled {
 			// Cancelled between the last segment landing and this job being
 			// picked up. Sweep rather than publish — a cancel means the user
@@ -277,7 +283,8 @@ func loadCover(deps FinalizeDeps, book model.Book) ([]byte, string) {
 	return b, book.CoverMime
 }
 
-// fail records the reason on the run and stops River retrying.
+// fail records the reason on the run and stops River retrying, unless the
+// reason could not be recorded.
 //
 // The write goes through the one module that marks a run failed, which
 // is also what publishes — this worker used to do both itself, and the
@@ -287,9 +294,6 @@ func loadCover(deps FinalizeDeps, book model.Book) ([]byte, string) {
 // segments that never finished, so every paid-for segment has to survive
 // a failed finalize (ADR-0028 §6).
 func fail(ctx context.Context, deps FinalizeDeps, bookID string, cause error) error {
-	if err := deps.Fail(ctx, bookID, cause.Error()); err != nil {
-		slog.Warn("audiobook: mark run failed", "book", bookID, "err", err)
-	}
 	slog.Error("audiobook finalize failed", "book", bookID, "err", cause)
-	return nil
+	return deps.Fail(ctx, bookID, cause.Error())
 }

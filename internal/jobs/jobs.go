@@ -218,10 +218,24 @@ type AudiobookSegmentArgs struct {
 func (AudiobookSegmentArgs) Kind() string  { return "audiobook.segment" }
 func (AudiobookSegmentArgs) Queue() string { return AudiobookQueue }
 
+// Exclusive: Retry asks for every segment that is not done, and one still
+// being synthesized must not be bought twice.
+func (AudiobookSegmentArgs) Exclusive() {}
+
 // AudiobookFinalizeArgs addresses the concatenation of a finished run.
+//
+// Generation says which run, as it does for a segment: a finalize left
+// over from a run that was replaced must not conclude the one that
+// replaced it, nor stand in the way of its own finalize.
 type AudiobookFinalizeArgs struct {
-	BookID string `json:"book_id"`
+	BookID     string `json:"book_id"`
+	Generation int    `json:"generation"`
 }
 
 func (AudiobookFinalizeArgs) Kind() string  { return "audiobook.finalize" }
 func (AudiobookFinalizeArgs) Queue() string { return AudiobookQueue }
+
+// Exclusive: every status read of a run whose segments are all done asks
+// for this, and two at once assemble the same file while the first clears
+// the audio under the second.
+func (AudiobookFinalizeArgs) Exclusive() {}

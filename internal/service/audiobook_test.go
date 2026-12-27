@@ -42,6 +42,8 @@ type fakeAudiobookStore struct {
 	recorded []model.SegmentResult
 	outcome  model.AudiobookOutcome
 	deleted  bool
+	// transitionErr fails every state write.
+	transitionErr error
 	// onSetState fires on each state write, so a test can assert when it
 	// happened relative to the dispatches.
 	onSetState func(model.AudiobookState)
@@ -94,6 +96,9 @@ func (f *fakeAudiobookStore) GetByBookID(context.Context, string) (model.Audiobo
 func (f *fakeAudiobookStore) Transition(
 	_ context.Context, _ string, tr model.Transition,
 ) (bool, error) {
+	if f.transitionErr != nil {
+		return false, f.transitionErr
+	}
 	current := f.state
 	if current == "" {
 		current = f.run.State

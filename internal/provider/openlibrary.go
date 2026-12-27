@@ -39,7 +39,7 @@ func (o *OpenLibrary) Search(ctx context.Context, q Query) ([]Match, error) {
 		}
 	}
 	if len(params) == 0 {
-		return nil, nil
+		return nil, ErrNotAsked
 	}
 	max := o.MaxResults
 	if max <= 0 {

@@ -121,8 +121,7 @@ func NewBookRepo(d *db.DB) *BookRepo {
 // Search lists books scoped to a specific user's progress and reports
 // the total match count. An empty librarySlug means "across all
 // libraries"; passing a slug filters down. p.Limit/p.Offset select the
-// window (Limit 0 keeps the unpaged read, capped at 500 rows — the
-// Library UI renders them all client-side); the total is counted before
+// window (Limit 0 keeps the unpaged read, capped at 500 rows); the total is counted before
 // the window so pagers can derive next/previous links from it.
 func (r *BookRepo) Search(ctx context.Context, userID, librarySlug string, p model.SearchParams) ([]model.Book, int, error) {
 	// arg[0] is always the user id (driven by the LEFT JOIN on user_book_progress).
@@ -143,23 +142,31 @@ func (r *BookRepo) Search(ctx context.Context, userID, librarySlug string, p mod
 		args = append(args, p.Format)
 		where = append(where, fmt.Sprintf("b.format = ANY($%d::text[])", len(args)))
 	}
-	if p.Unshelved {
+	// recent is when a book joined what is being listed: the shelf, when
+	// somebody put it there by hand, the library otherwise.
+	join, recent := "", "b.created_at DESC"
+	switch {
+	case p.Shelf != nil && p.Shelf.IsSmart:
+		rule, err := compileRule(p.Shelf.Rule, len(args)+1)
+		if err != nil {
+			return nil, 0, err
+		}
+		args = append(args, rule.args...)
+		where = append(where, "("+rule.where+")")
+	case p.Shelf != nil:
+		args = append(args, p.Shelf.ID)
+		join = fmt.Sprintf("JOIN shelf_books sb ON sb.book_id = b.id AND sb.shelf_id = $%d", len(args))
+		recent = "sb.added_at DESC"
+	case p.Unshelved:
+		// A shelf wins over this one (ADR-0016): a book on a shelf and on
+		// no shelf is a question without an answer.
 		args = append(args, userID)
-		where = append(where, fmt.Sprintf(`NOT EXISTS (
-			SELECT 1 FROM shelf_books sb
-			JOIN shelves s ON s.id = sb.shelf_id
-			WHERE sb.book_id = b.id
-			  AND s.user_id = $%d
-			  AND s.is_smart = false
-			  AND s.slug NOT IN ('reading','finished')
-		)`, len(args)))
+		where = append(where, unshelvedBy(len(args)))
 	}
 	if p.Downloadable {
 		where = append(where, "b.path <> ''")
 	}
 
-	// Unshelved is a triage view — newest imports float to the top by
-	// default so the user shelves them first. Explicit p.Sort overrides.
 	var orderBy string
 	switch p.Sort {
 	case "title":
@@ -167,14 +174,16 @@ func (r *BookRepo) Search(ctx context.Context, userID, librarySlug string, p mod
 	case "author":
 		orderBy = "b.author ASC, b.title ASC"
 	case "recent":
-		orderBy = "b.created_at DESC"
+		orderBy = recent
 	case "year":
 		orderBy = "b.year DESC, b.title ASC"
 	case "rating":
 		orderBy = "b.rating DESC, b.title ASC"
 	default:
-		if p.Unshelved {
-			orderBy = "b.created_at DESC"
+		// Shelves and Unshelved are read newest first: what just landed is
+		// what the user is looking for.
+		if p.Shelf != nil || p.Unshelved {
+			orderBy = recent
 		} else {
 			orderBy = "b.title ASC"
 		}
@@ -182,6 +191,7 @@ func (r *BookRepo) Search(ctx context.Context, userID, librarySlug string, p mod
 
 	fromWhere := bookFromPG + `
 		JOIN libraries l ON l.id = b.library_id
+		` + join + `
 		WHERE ` + strings.Join(where, " AND ")
 
 	limit, offset := p.Limit, p.Offset
@@ -225,12 +235,6 @@ func (r *BookRepo) Search(ctx context.Context, userID, librarySlug string, p mod
 		}
 	}
 	return books, total, nil
-}
-
-// BooksByLibrarySlug is retained for the home dashboard's simple count.
-func (r *BookRepo) BooksByLibrarySlug(ctx context.Context, userID, slug string) ([]model.Book, error) {
-	books, _, err := r.Search(ctx, userID, slug, model.SearchParams{})
-	return books, err
 }
 
 // bookInsert is the books INSERT both create queries share; $1..$29 are

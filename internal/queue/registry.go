@@ -208,16 +208,16 @@ func registry(deps Deps) []registration {
 		finalize.Cover = deps.Covers.Open
 	}
 
-	// The attempt is passed to the one worker whose durable record depends
-	// on it and ignored by the rest, rather than plumbed only where it is
+	// The attempt is passed to the workers that decide something by it
+	// and ignored by the rest, rather than plumbed only where it is
 	// wanted: the adapter that fills it in is generic over every job type,
 	// so a second worker that needs it needs no new seam.
 	return []registration{
 		register(func(ctx context.Context, a jobs.BookDropIngestArgs, _ jobs.Attempt) error {
 			return task.BookDropIngest(ctx, a, bookdrop)
 		}),
-		register(func(ctx context.Context, a jobs.BookDropAutoEnrichArgs, _ jobs.Attempt) error {
-			return task.BookDropAutoEnrich(ctx, a, autoEnrich)
+		register(func(ctx context.Context, a jobs.BookDropAutoEnrichArgs, attempt jobs.Attempt) error {
+			return task.BookDropAutoEnrich(ctx, a, attempt, autoEnrich)
 		}),
 		register(func(ctx context.Context, a jobs.LibraryScanArgs, _ jobs.Attempt) error {
 			return task.LibraryScan(ctx, a, libraryScan)

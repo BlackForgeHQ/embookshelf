@@ -1,5 +1,5 @@
 import { api } from "./client"
-import { librariesQueryKey } from "./books"
+import { collectionChanged } from "./facts"
 import { defineMutation } from "./mutation"
 import { INSTANCE_STALE_TIME, SESSION_STALE_TIME, defineQuery } from "./query"
 import type { AuthUser } from "./auth"
@@ -51,7 +51,7 @@ export const createLibrary = defineMutation({
     )
     return library
   },
-  invalidates: [settingsLibrariesQueryKey, librariesQueryKey],
+  invalidates: () => collectionChanged(),
 })
 
 // deleteLibrary tears down a library and every book/annotation/etc
@@ -69,7 +69,7 @@ export const deleteLibrary = defineMutation({
       method: "DELETE",
     })
   },
-  invalidates: [settingsLibrariesQueryKey, librariesQueryKey],
+  invalidates: () => collectionChanged(),
 })
 
 // rescanLibrary enqueues a library.scan job against the library's

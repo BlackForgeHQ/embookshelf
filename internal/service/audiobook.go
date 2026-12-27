@@ -247,7 +247,7 @@ func (s *AudiobookService) Status(ctx context.Context, bookID string) (model.Aud
 // not the read — a status endpoint that 500s because finalize could not
 // be enqueued would hide the very progress it exists to show.
 func (s *AudiobookService) reconcile(ctx context.Context, run model.Audiobook, cov model.AudiobookCoverage) model.Audiobook {
-	state, err := s.advance(ctx, run.BookID, run.State, cov)
+	state, err := s.advance(ctx, run, cov)
 	if err != nil {
 		slog.Warn("audiobook: reconcile", "book", run.BookID, "err", err)
 		return run
@@ -258,8 +258,8 @@ func (s *AudiobookService) reconcile(ctx context.Context, run model.Audiobook, c
 	return run
 }
 
-func (s *AudiobookService) dispatchFinalize(ctx context.Context, bookID string) error {
-	return s.d.Enqueue.Enqueue(ctx, jobs.AudiobookFinalizeArgs{BookID: bookID})
+func (s *AudiobookService) dispatchFinalize(ctx context.Context, bookID string, generation int) error {
+	return s.d.Enqueue.Enqueue(ctx, jobs.AudiobookFinalizeArgs{BookID: bookID, Generation: generation})
 }
 
 // Narratable reports whether a book's format can be read aloud. Checked
@@ -345,11 +345,11 @@ func (s *AudiobookService) Start(ctx context.Context, book model.Book, opts Audi
 	// rest are still being enqueued can drive the run forward, and a
 	// trailing write would put it back — the window is milliseconds
 	// against a synthesis measured in seconds, but ordering it this way
-	// costs nothing and removes the question (#210).
-	s.transition(ctx, book.ID, model.Transition{
-		To:   model.AudiobookRunning,
-		From: []model.AudiobookState{model.AudiobookPending},
-	})
+	// costs nothing and removes the question (#210). A write that failed
+	// only leaves the run at pending, which is live too.
+	if _, err := s.transition(ctx, book.ID, model.AudiobookWrite(model.AudiobookRunning)); err != nil {
+		slog.Warn("audiobook: start run", "book", book.ID, "err", err)
+	}
 	return s.dispatchAll(ctx, book.ID, generation, segments)
 }
 
@@ -371,10 +371,7 @@ func (s *AudiobookService) dispatchAll(
 			// from "engine rejected the text" with errors.Is. Same text
 			// either way — %w formats identically to %v in Error().
 			wrapped := fmt.Errorf("could not queue segment %d: %w", seg.Seq, err)
-			// FailRun logs rather than returning: what the caller needs to
-			// hear about is the dispatch failure it is already returning.
-			_ = s.FailRun(ctx, bookID, wrapped.Error())
-			return wrapped
+			return errors.Join(wrapped, s.FailRun(ctx, bookID, wrapped.Error()))
 		}
 	}
 	return nil
@@ -426,10 +423,13 @@ func (s *AudiobookService) Cancel(ctx context.Context, bookID string) error {
 	if run.State.Terminal() {
 		return fmt.Errorf("audiobook for %s is already %s", bookID, run.State)
 	}
-	s.transition(ctx, bookID, model.Transition{
-		To:   model.AudiobookCanceled,
-		From: model.LiveStates(),
-	})
+	moved, err := s.transition(ctx, bookID, model.AudiobookWrite(model.AudiobookCanceled))
+	if err != nil {
+		return err
+	}
+	if !moved {
+		return fmt.Errorf("audiobook for %s finished before it could be stopped", bookID)
+	}
 	// Swept immediately, unlike a failure. A user who pressed stop does
 	// not want the partial, so holding half a gigabyte for the seven-day
 	// retry window would be the failure semantics exactly inverted
@@ -453,11 +453,10 @@ func (s *AudiobookService) Retry(ctx context.Context, bookID string) error {
 	if err != nil {
 		return err
 	}
-	// Asked before the already-running guard, and before the
-	// nothing-outstanding refusal below, because a stranded run is
-	// precisely a run whose state says running and whose segments say
-	// done. Both of those guards fired on it, which is how the one thing
-	// the user could still press told them there was nothing to do.
+	// Asked before the nothing-outstanding refusal below, because a
+	// stranded run is precisely a run whose state says running and whose
+	// segments say done: the one thing the user could still press used to
+	// tell them there was nothing to do.
 	//
 	// NextForRecovery, not NextForRun: this is the explicit-recovery
 	// question, and its answer for a failed run with complete Coverage is
@@ -466,10 +465,14 @@ func (s *AudiobookService) Retry(ctx context.Context, bookID string) error {
 	// arguing that it contradicts the canonical rule — are the model's
 	// now, stated once beside the rule they differ from (#252).
 	if model.NextForRecovery(run.State, cov) == model.AudiobookNextFinalize {
-		return s.dispatchFinalize(ctx, bookID)
+		// Running first: only a live run can be marked ready.
+		if _, err := s.transition(ctx, bookID, model.AudiobookWrite(model.AudiobookRunning)); err != nil {
+			return err
+		}
+		return s.dispatchFinalize(ctx, bookID, run.Generation)
 	}
-	if run.State == model.AudiobookRunning {
-		return fmt.Errorf("audiobook for %s is already running", bookID)
+	if run.State.Sealed() {
+		return fmt.Errorf("audiobook for %s is already %s", bookID, run.State)
 	}
 	outstanding, err := s.d.Store.ListUnfinishedSegments(ctx, bookID)
 	if err != nil {
@@ -478,11 +481,13 @@ func (s *AudiobookService) Retry(ctx context.Context, bookID string) error {
 	if len(outstanding) == 0 {
 		return fmt.Errorf("audiobook for %s has no outstanding segments to retry", bookID)
 	}
-	// Before dispatch, for the reason Start gives.
-	s.transition(ctx, bookID, model.Transition{
-		To:   model.AudiobookRunning,
-		From: []model.AudiobookState{model.AudiobookPending, model.AudiobookFailed},
-	})
+	// Before dispatch, for the reason Start gives. A run already running is
+	// not refused: a segment whose job the queue gave up on leaves it there
+	// with nothing working on it, and this is the way back (ADR-0032). The
+	// segments still in flight are not queued twice (jobs.Exclusive).
+	if _, err := s.transition(ctx, bookID, model.AudiobookWrite(model.AudiobookRunning)); err != nil {
+		return err
+	}
 	// The run's own generation, not a new one: a retry re-enters the plan
 	// that is already there rather than replacing it, which is the whole
 	// reason it is cheap (ADR-0028 §6).

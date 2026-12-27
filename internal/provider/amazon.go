@@ -35,7 +35,7 @@ func (*Amazon) Name() Source { return SourceAmazon }
 func (a *Amazon) Search(_ context.Context, q Query) ([]Match, error) {
 	isbn10 := toISBN10(q.ISBN)
 	if isbn10 == "" {
-		return nil, nil
+		return nil, ErrNotAsked
 	}
 	cover := fmt.Sprintf(
 		"https://images-na.ssl-images-amazon.com/images/P/%s.01.LZZZZZZZ.jpg",

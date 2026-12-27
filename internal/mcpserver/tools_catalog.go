@@ -13,7 +13,6 @@ import (
 
 	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/repo"
-	"github.com/blackforge/embookshelf/internal/service"
 )
 
 type tools struct{ d Deps }
@@ -96,18 +95,20 @@ type searchOut struct {
 	Libraries []namedRef `json:"libraries" jsonschema:"libraries whose name matches (first page only)"`
 }
 
+// page bounds the window a caller asked for.
+func page(limit, offset int) (int, int) {
+	if limit <= 0 {
+		limit = defaultSearchLimit
+	}
+	return min(limit, maxSearchLimit), max(offset, 0)
+}
+
 func (t tools) search(ctx context.Context, u model.User, in searchIn) (searchOut, error) {
 	q := strings.TrimSpace(in.Query)
 	if q == "" {
 		return searchOut{}, failf("query is required")
 	}
-	limit := in.Limit
-	if limit <= 0 {
-		limit = defaultSearchLimit
-	}
-	limit = min(limit, maxSearchLimit)
-	offset := max(in.Offset, 0)
-
+	limit, offset := page(in.Limit, in.Offset)
 	p := model.SearchParams{Query: q, Limit: limit, Offset: offset}
 	if f := strings.TrimSpace(in.Format); f != "" {
 		p.Format = []string{strings.ToUpper(f)}
@@ -179,19 +180,13 @@ func (t tools) listShelves(ctx context.Context, u model.User, _ struct{}) (shelv
 	}
 	out := shelvesOut{Shelves: make([]shelfOut, 0, len(list))}
 	for _, s := range list {
-		o := shelfOut{Slug: s.Slug, Name: s.Name, Kind: "regular", BookCount: s.BookCount}
+		o := shelfOut{Slug: s.Address(), Name: s.Name, Kind: "regular", BookCount: s.BookCount}
 		switch {
 		case s.IsSmart:
 			o.Kind = "smart"
-		case s.IsPublic:
-			// Public shelves are addressed under the public: prefix,
-			// the user's own included — the same rule the API's shelf
-			// DTO follows (ADR-0017).
-			o.Slug = service.PublicSlugPrefix + s.Slug
-			if s.UserID != u.ID {
-				o.Kind = "shared"
-				o.Owner = s.OwnerName
-			}
+		case s.IsPublic && s.UserID != u.ID:
+			o.Kind = "shared"
+			o.Owner = s.OwnerName
 		}
 		out.Shelves = append(out.Shelves, o)
 	}
@@ -201,11 +196,14 @@ func (t tools) listShelves(ctx context.Context, u model.User, _ struct{}) (shelv
 // --- list_shelf_books -------------------------------------------------------
 
 type shelfBooksIn struct {
-	Slug string `json:"slug" jsonschema:"shelf slug from list_shelves"`
-	Sort string `json:"sort,omitempty" jsonschema:"title, author, recent, year or rating"`
+	Slug   string `json:"slug" jsonschema:"shelf slug from list_shelves"`
+	Sort   string `json:"sort,omitempty" jsonschema:"title, author, recent, year or rating; default recent"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"books per page, default 20, at most 50"`
+	Offset int    `json:"offset,omitempty" jsonschema:"books to skip, for the next page"`
 }
 
 type shelfBooksOut struct {
+	Total int           `json:"total" jsonschema:"books on the shelf in all, across every page"`
 	Books []bookSummary `json:"books"`
 }
 
@@ -214,14 +212,21 @@ func (t tools) listShelfBooks(ctx context.Context, u model.User, in shelfBooksIn
 	if slug == "" {
 		return shelfBooksOut{}, failf("slug is required")
 	}
-	books, err := t.d.Shelves.Books(ctx, u.ID, slug, strings.TrimSpace(in.Sort))
+	shelf, err := t.d.Shelves.Find(ctx, u.ID, slug)
 	if errors.Is(err, repo.ErrNotFound) {
 		return shelfBooksOut{}, failf("shelf not found")
 	}
 	if err != nil {
 		return shelfBooksOut{}, err
 	}
-	return shelfBooksOut{Books: summaries(books)}, nil
+	limit, offset := page(in.Limit, in.Offset)
+	books, total, err := t.d.Books.Search(ctx, u.ID, "", model.SearchParams{
+		Shelf: &shelf, Sort: strings.TrimSpace(in.Sort), Limit: limit, Offset: offset,
+	})
+	if err != nil {
+		return shelfBooksOut{}, err
+	}
+	return shelfBooksOut{Total: total, Books: summaries(books)}, nil
 }
 
 // --- get_book ---------------------------------------------------------------

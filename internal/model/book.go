@@ -153,6 +153,19 @@ type Shelf struct {
 	OwnerName string
 }
 
+// SharedShelfPrefix is the namespace that tells a shared shelf from a
+// per-user shelf with the same slug (ADR-0017).
+const SharedShelfPrefix = "public:"
+
+// Address is what everything outside the database calls the shelf: its
+// slug, under SharedShelfPrefix when it is shared. Slug alone is the column.
+func (s Shelf) Address() string {
+	if s.IsPublic {
+		return SharedShelfPrefix + s.Slug
+	}
+	return s.Slug
+}
+
 // ShelfAccents is the palette picker used by shelf creation.
 var ShelfAccents = []string{"accent", "teal", "olive", "rust", "plum", "ochre", "forest", "brick"}
 
@@ -161,7 +174,13 @@ type SearchParams struct {
 	Query     string   // free-text search over title/author/series/description
 	Format    []string // filter by format (empty = all)
 	Sort      string   // one of: title, author, recent, year, rating
-	Unshelved bool     // restrict to books not on any of the user's regular non-system shelves
+	Unshelved bool     // restrict to books not on any of the user's regular non-system shelves; ignored on a shelf
+
+	// Shelf restricts to the books on one shelf, of any kind: manual
+	// membership for a regular or shared one, the rule for a smart one.
+	// Already resolved, because who may see it is the shelf service's
+	// question (ADR-0017), not the listing's.
+	Shelf *Shelf
 
 	// Limit/Offset page the result window; Limit 0 keeps the unpaged
 	// read (capped at the repo's safety ceiling). The reported total is
@@ -173,9 +192,6 @@ type SearchParams struct {
 	// acquisition surface, where an entry without bytes is a dead link.
 	Downloadable bool
 }
-
-// Formats exposes the formats supported in the UI filter chips.
-var Formats = []string{"EPUB", "PDF", "CBZ", "MP3"}
 
 // DedupTags returns tags with duplicates (case-sensitive) removed, preserving
 // the order of first occurrence.
@@ -190,17 +206,6 @@ func DedupTags(in []string) []string {
 		out = append(out, t)
 	}
 	return out
-}
-
-// SortOptions lists the sort choices exposed in the library toolbar.
-var SortOptions = []struct {
-	Key, Label string
-}{
-	{"title", "Title"},
-	{"author", "Author"},
-	{"recent", "Recent"},
-	{"year", "Year"},
-	{"rating", "Rating"},
 }
 
 // EditableMetadata is the canonical shape for the editable subset of

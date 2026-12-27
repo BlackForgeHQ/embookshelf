@@ -21,7 +21,7 @@ import { apiQueryOptions } from "@/api/query"
 // a save mutation, and the form body; they never write a hydrate effect,
 // never decide what an empty secret means, and never track dirtiness.
 //
-// Two invariants live here, and nowhere else:
+// Three invariants live here, and nowhere else:
 //
 //   1. A refetch must not clobber in-flight edits. A settings query
 //      refetches on invalidation, on remount, and after any mutation
@@ -35,8 +35,13 @@ import { apiQueryOptions } from "@/api/query"
 //      "" would either invent a value or clear a working credential.
 //      Clearing is a separate, explicit act — see `clear()`.
 //
-// Both were prose comments before this module existed, and neither was
-// tested. `useSettingsDraft.test.tsx` tests them now.
+//   3. A save that landed is the truth until the server says otherwise.
+//      The payload in the cache is older than what was just saved, so it
+//      must not come back into the form: the next save would send it. And
+//      only what was submitted has been saved: anything typed while the
+//      request was on its way is still an edit.
+//
+// `useSettingsDraft.test.tsx` tests all three.
 
 // ---------------------------------------------------------------------------
 // Write-only secrets
@@ -73,7 +78,14 @@ export type SecretSubmission = {
   stillSet: (name: string, storedNow: boolean) => boolean
 }
 
-type SecretCell = { value: string; touched: boolean; cleared: boolean }
+type SecretCell = {
+  value: string
+  touched: boolean
+  cleared: boolean
+  // Whether the server holds one, known from a save that landed since the
+  // last payload. Absent when the payload's own flag is still current.
+  stored?: boolean
+}
 
 const UNTOUCHED: SecretCell = { value: "", touched: false, cleared: false }
 
@@ -95,10 +107,11 @@ export type Draft<TData> = {
   revert: () => void
   secret: (name: string) => SecretField
   secrets: SecretSubmission
-  // settle accepts the current draft as the new server truth: dirtiness
-  // resets and the next payload is free to hydrate again. Called after a
-  // successful save.
-  settle: () => void
+  // submit marks the current draft as sent and returns the function to call
+  // when the save lands. What was sent is then the server's truth, and the
+  // next payload is free to hydrate again. A refused save calls nothing,
+  // and everything typed stays for a retry.
+  submit: () => () => void
 }
 
 // sameShape compares two payloads by their JSON encoding. These are plain
@@ -118,20 +131,28 @@ function sameShape(a: unknown, b: unknown): boolean {
 // `initial` is read on the first render and by `revert` before any payload
 // has landed; keep it a module-level constant so it does not change
 // identity between renders.
+//
+// `receivedAt` is when `source` arrived, for a source that knows. A server
+// that turns a saved value back into the one it had before sends a payload
+// equal to the old one, and the cache hands out the same object for it: only
+// the time says it is an answer to the save.
 export function useDraft<TData>(
   source: TData | undefined,
-  initial: TData
+  initial: TData,
+  receivedAt?: number
 ): Draft<TData> {
   const [value, setValue] = useState<TData>(initial)
-  // baseline is the payload the draft was last hydrated from — undefined
-  // until the first one lands, which is also what `loading` means.
+  // baseline is what the server last had, as far as we know: the payload the
+  // draft was last hydrated from, or the save that landed since. Undefined
+  // until the first one, which is also what `loading` means.
   const [baseline, setBaseline] = useState<TData | undefined>(undefined)
+  // seen is the last payload there is nothing left to take from: hydrated,
+  // or older than a save that landed.
+  const [seen, setSeen] = useState<{ source?: TData; receivedAt?: number }>({})
   const [cells, setCells] = useState<Record<string, SecretCell>>({})
 
-  // settle runs from a mutation callback, outside any render, so it reads
-  // the live draft through a ref rather than a captured copy.
-  const valueRef = useRef(value)
-  valueRef.current = value
+  const receivedAtRef = useRef(receivedAt)
+  receivedAtRef.current = receivedAt
 
   const secretsTouched = useMemo(
     () => Object.values(cells).some((c) => c.touched),
@@ -147,11 +168,13 @@ export function useDraft<TData>(
   // moment the draft stops being in flight rather than being lost.
   useEffect(() => {
     if (source === undefined) return
-    if (source === baseline) return
+    if (source === seen.source && receivedAt === seen.receivedAt) return
     if (baseline !== undefined && dirty) return
     setValue(source)
     setBaseline(source)
-  }, [source, baseline, dirty])
+    setSeen({ source, receivedAt })
+    setCells({})
+  }, [source, receivedAt, seen, baseline, dirty])
 
   const set = useCallback((next: TData | ((prev: TData) => TData)) => {
     setValue((prev) =>
@@ -171,10 +194,25 @@ export function useDraft<TData>(
     setCells({})
   }, [baseline])
 
-  const settle = useCallback(() => {
-    setBaseline(valueRef.current)
-    setCells({})
-  }, [])
+  const submit = useCallback(
+    () => () => {
+      setBaseline(value)
+      // The source as it was on submit: one that has changed since may be
+      // the answer to this very save.
+      setSeen({ source, receivedAt: receivedAtRef.current })
+      setCells((now) => {
+        const next = { ...now }
+        for (const [name, sent] of Object.entries(cells)) {
+          // Typed again since: the new text has not been saved.
+          if (now[name] !== sent || !sent.touched) continue
+          const stored = sent.cleared ? false : sent.value !== "" || sent.stored
+          next[name] = { ...UNTOUCHED, stored }
+        }
+        return next
+      })
+    },
+    [value, source, cells]
+  )
 
   const secret = useCallback(
     (name: string): SecretField => {
@@ -186,12 +224,12 @@ export function useDraft<TData>(
         set: (v: string) =>
           setCells((prev) => ({
             ...prev,
-            [name]: { value: v, touched: true, cleared: false },
+            [name]: { ...prev[name], value: v, touched: true, cleared: false },
           })),
         clear: () =>
           setCells((prev) => ({
             ...prev,
-            [name]: { value: "", touched: true, cleared: true },
+            [name]: { ...prev[name], value: "", touched: true, cleared: true },
           })),
       }
     },
@@ -210,7 +248,7 @@ export function useDraft<TData>(
       stillSet: (name, storedNow) => {
         const c = cell(name)
         if (c.cleared) return false
-        return c.value !== "" || storedNow
+        return c.value !== "" || (c.stored ?? storedNow)
       },
     }
   }, [cells])
@@ -225,7 +263,7 @@ export function useDraft<TData>(
     revert,
     secret,
     secrets,
-    settle,
+    submit,
   }
 }
 
@@ -270,21 +308,19 @@ export function useSettingsDraft<TData, TPayload, TResult>(
   opts: SettingsDraftOptions<TData, TPayload, TResult>
 ): SettingsDraft<TData> {
   const query = useQuery(apiQueryOptions(opts.query))
-  const draft = useDraft(query.data, opts.initial)
+  const draft = useDraft(query.data, opts.initial, query.dataUpdatedAt)
 
-  // The mutation's onSuccess runs long after the render that created it,
-  // so it reaches the draft through a ref rather than a captured copy.
-  const draftRef = useRef(draft)
-  draftRef.current = draft
+  // One save at a time: `saving` holds the button while it is on its way.
+  const landed = useRef<() => void>(undefined)
 
   const saveMut = useApiMutation(opts.save, {
     successToast: opts.successToast,
     errorToast: opts.errorToast,
     onSuccess: (result) => {
-      // Settle before the invalidated query comes back: the refetch is
-      // then free to hydrate, and the panel converges on what the server
-      // actually stored rather than on what was typed.
-      draftRef.current.settle()
+      // Before the invalidated query comes back: the refetch is then free
+      // to hydrate, and the panel converges on what the server actually
+      // stored rather than on what was typed.
+      landed.current?.()
       opts.onSaved?.(result)
     },
   })
@@ -295,7 +331,10 @@ export function useSettingsDraft<TData, TPayload, TResult>(
     // `initial` and lets the admin write a configuration from scratch,
     // which is what an instance with no row stored looks like anyway.
     loading: draft.loading && !query.isError,
-    save: () => saveMut.mutate(opts.toPayload(draft.value, draft.secrets)),
+    save: () => {
+      landed.current = draft.submit()
+      saveMut.mutate(opts.toPayload(draft.value, draft.secrets))
+    },
     saving: saveMut.isPending,
   }
 }

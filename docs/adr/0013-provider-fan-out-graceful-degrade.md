@@ -51,6 +51,16 @@ Related consistency fix: `LookupByISBN` gated on `rows != nil`, so a nil slice f
 
 Covered in `internal/service/provider_selection_test.go`.
 
+### 5. One answer is a result, no answer is an error
+
+*Amended (2026-12-27).* §1 still holds: a provider that fails does not stop the others. What changed is what the round as a whole says. When every provider asked had failed, `Search` returned an empty list with no error, cached it for five minutes, and `AutoEnrich` read it as "no match", so the job §2 counts on River to retry reported success.
+
+`Search`, `LookupByISBN` and `AutoEnrich` now return `ErrNoProviderAnswered` for that round, and it is not cached. One answer, an empty one included, is a result as before. The batch endpoints answer 502. The stream needs nothing new: it already has a frame per failure.
+
+Two outcomes are neither. A provider that sent no request (no token, nothing in the query it can search by) returns `provider.ErrNotAsked` and counts for nothing, its health included. And when the caller went away, that is what the error says: nothing is cached and no provider is marked as failing.
+
+The three entry points ask through one `ask`, and the two parallel ones through one `fanOut`. It uses a plain `sync.WaitGroup`, which is the "ctxgroup" §1 wished for: the goroutines get the caller's context and nothing can short-circuit them.
+
 ## Considered options
 
 ### Rejected: fail-fast (return on first provider error)

@@ -36,18 +36,14 @@ type shelfDTO struct {
 	CreatedAt string           `json:"createdAt"`
 }
 
-// toShelfDTO converts a domain shelf to the wire shape. Public shelves
-// expose their slug under the `public:` namespace so client URLs and
-// query keys disambiguate from a private shelf with the same name.
+// toShelfDTO converts a domain shelf to the wire shape. The wire slug is
+// the shelf's address, so client URLs and query keys tell a shared shelf
+// from a private one with the same name.
 func toShelfDTO(s model.Shelf) shelfDTO {
-	slug := s.Slug
-	if s.IsPublic {
-		slug = service.PublicSlugPrefix + s.Slug
-	}
 	return shelfDTO{
 		ID:        s.ID,
 		Name:      s.Name,
-		Slug:      slug,
+		Slug:      s.Address(),
 		Accent:    s.Accent,
 		Icon:      s.Icon,
 		BookCount: s.BookCount,

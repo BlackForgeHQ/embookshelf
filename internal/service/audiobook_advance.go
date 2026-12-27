@@ -44,19 +44,22 @@ func (s *AudiobookService) AdvanceAfterSegment(
 		// it is, and nothing below runs (#220, #253).
 		return fmt.Errorf("record segment %d: %w", seq, err)
 	}
-	_, err = s.applyNext(ctx, bookID, outcome.Next, outcome.Coverage)
-	return err
+	// The segment is saved, so a worker told otherwise would only do it
+	// again. What follows from it is re-derived by the next status read.
+	if _, err := s.applyNext(ctx, bookID, generation, outcome.Next, outcome.Coverage); err != nil {
+		slog.Warn("audiobook: advance run", "book", bookID, "next", outcome.Next, "err", err)
+	}
+	return nil
 }
 
 // advance derives the transition and applies it, returning the run state
 // as it stands afterwards.
 func (s *AudiobookService) advance(
 	ctx context.Context,
-	bookID string,
-	state model.AudiobookState,
+	run model.Audiobook,
 	cov model.AudiobookCoverage,
 ) (model.AudiobookState, error) {
-	return s.applyNext(ctx, bookID, model.NextForRun(state, cov), cov)
+	return s.applyNext(ctx, run.BookID, run.Generation, model.NextForRun(run.State, cov), cov)
 }
 
 // applyNext is the only place in the codebase that switches on
@@ -71,6 +74,7 @@ func (s *AudiobookService) advance(
 func (s *AudiobookService) applyNext(
 	ctx context.Context,
 	bookID string,
+	generation int,
 	next model.AudiobookNext,
 	cov model.AudiobookCoverage,
 ) (model.AudiobookState, error) {
@@ -79,7 +83,7 @@ func (s *AudiobookService) applyNext(
 		// The run's state is deliberately not moved here. Finalize sets
 		// ready when it has the file; a run marked ready without one is a
 		// book the UI offers and the player cannot open.
-		if err := s.dispatchFinalize(ctx, bookID); err != nil {
+		if err := s.dispatchFinalize(ctx, bookID, generation); err != nil {
 			return "", err
 		}
 		return "", nil
@@ -89,7 +93,8 @@ func (s *AudiobookService) applyNext(
 		// segments that never finished, so every paid-for one has to
 		// survive the failure that stopped the run (ADR-0028 §6) —
 		// failure keeps the work, cancel does not.
-		if err := s.FailRun(ctx, bookID, cov.FailureMessage()); err != nil {
+		moved, err := s.failRun(ctx, bookID, cov.FailureMessage())
+		if err != nil || !moved {
 			return "", err
 		}
 		return model.AudiobookFailed, nil
@@ -102,25 +107,23 @@ func (s *AudiobookService) applyNext(
 
 // transition is the only place this service writes a run's state.
 //
-// One guarded write and one publish. Every caller states the transition
-// it expects — including which states it may move out of — so a write
-// that arrives after the run concluded moves nothing, and the publish
-// that tells open pages to stop polling fires only for the write that
-// actually moved the row.
+// One guarded write and one publish. Which states a run may move from is
+// model.AudiobookWrite's, so a write that arrives after the run concluded
+// moves nothing, and the publish that tells open pages to stop polling
+// fires only for the write that actually moved the row.
 //
-// Errors are logged rather than returned, for the reason FailRun gives:
-// every caller is somewhere that cannot act on one. A status read still
-// has to answer, and a segment worker handed an error would make River
-// retry audio it has already staged and paid for.
-func (s *AudiobookService) transition(ctx context.Context, bookID string, t model.Transition) {
+// Moved, refused and failed are three answers, and a caller about to act
+// on the move needs to know which it got: a cancel that did not land must
+// not delete the audio the run still needs.
+func (s *AudiobookService) transition(ctx context.Context, bookID string, t model.Transition) (bool, error) {
 	moved, err := s.d.Store.Transition(ctx, bookID, t)
 	if err != nil {
-		slog.Warn("audiobook: transition", "book", bookID, "to", t.To, "err", err)
-		return
+		return false, fmt.Errorf("mark audiobook %s %s: %w", bookID, t.To, err)
 	}
 	if moved {
 		s.d.Publish(bookID)
 	}
+	return moved, nil
 }
 
 // NarrationAssembled records that the finalize worker has the file.
@@ -130,19 +133,15 @@ func (s *AudiobookService) transition(ctx context.Context, bookID string, t mode
 // owning transitions — which is why that module carried a comment
 // explaining the one transition it must not make (#210).
 //
-// Guarded on the live states: a run the user cancelled while finalize
-// was assembling stays cancelled, and the orphaned bytes are the
-// sweeper's (ADR-0028 §6).
+// A run the user cancelled while finalize was assembling stays cancelled
+// and is not an error: the worker's job is done either way (ADR-0028 §6).
 func (s *AudiobookService) NarrationAssembled(
 	ctx context.Context, bookID, fileID string, durationMS int64,
 ) error {
-	s.transition(ctx, bookID, model.Transition{
-		To:         model.AudiobookReady,
-		From:       model.LiveStates(),
-		FileID:     &fileID,
-		DurationMS: &durationMS,
-	})
-	return nil
+	ready := model.AudiobookWrite(model.AudiobookReady)
+	ready.FileID, ready.DurationMS = &fileID, &durationMS
+	_, err := s.transition(ctx, bookID, ready)
+	return err
 }
 
 // FailRun is the one place a run is marked failed.
@@ -156,21 +155,15 @@ func (s *AudiobookService) NarrationAssembled(
 //
 // The message stays the caller's: "3 of 40 segments failed" and "could
 // not queue segment 7" are different facts. What is not the caller's is
-// the write, the publish, or whether either happens twice — FailRun is
-// idempotent, and only a run that actually moved is published.
-//
-// The error is logged rather than returned. Every caller is somewhere
-// that cannot act on it: a status read still has to answer, and a
-// segment worker handed an error would make River retry audio it has
-// already staged and paid for.
+// the write, the publish, or whether either happens twice: a run that has
+// already concluded, failed or otherwise, is left as it is.
 func (s *AudiobookService) FailRun(ctx context.Context, bookID, msg string) error {
-	// Every state but failed: a run already failed does not need its
-	// failure recorded a second time, and that idempotence is what keeps
-	// the publish to one when two segments settle a run at once.
-	s.transition(ctx, bookID, model.Transition{
-		To:    model.AudiobookFailed,
-		From:  []model.AudiobookState{model.AudiobookPending, model.AudiobookRunning, model.AudiobookReady, model.AudiobookCanceled},
-		Error: msg,
-	})
-	return nil
+	_, err := s.failRun(ctx, bookID, msg)
+	return err
+}
+
+func (s *AudiobookService) failRun(ctx context.Context, bookID, msg string) (bool, error) {
+	failed := model.AudiobookWrite(model.AudiobookFailed)
+	failed.Error = msg
+	return s.transition(ctx, bookID, failed)
 }

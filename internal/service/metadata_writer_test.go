@@ -351,7 +351,7 @@ func TestMetadataWriter_Write_EPUBLocal_SpilloverMode(t *testing.T) {
 	}
 }
 
-// fakeFileRepo records SetContentHash calls.
+// fakeFileRepo records RecordRewrite calls.
 // placedAt is a files table placing book bookID at key.
 func placedAt(bookID, key string) *fakeFiles {
 	return &fakeFiles{byBook: map[string][]model.File{bookID: {{ID: "f-" + bookID, BookID: bookID, Location: key, Format: "EPUB"}}}}
@@ -369,6 +369,7 @@ type fakeFileRepo struct {
 
 type hashStamp struct {
 	FileID string
+	From   []byte
 	Hash   []byte
 	Size   int64
 }
@@ -382,8 +383,8 @@ type fileMove struct {
 func (f *fakeFileRepo) ListByBook(ctx context.Context, bookID string) ([]model.File, error) {
 	return f.files, f.listErr
 }
-func (f *fakeFileRepo) SetContentHash(ctx context.Context, fileID string, hash []byte, size int64, mtime time.Time) error {
-	f.stamped = append(f.stamped, hashStamp{FileID: fileID, Hash: hash, Size: size})
+func (f *fakeFileRepo) RecordRewrite(_ context.Context, fileID string, from, to []byte, size int64, _ time.Time) error {
+	f.stamped = append(f.stamped, hashStamp{FileID: fileID, From: from, Hash: to, Size: size})
 	return f.stampErr
 }
 func (f *fakeFileRepo) FolderShared(context.Context, string, string, string) (bool, error) {
@@ -630,9 +631,14 @@ func TestMetadataWriter_HashStampAfterFileWrite(t *testing.T) {
 	}
 
 	if len(files.stamped) != 1 {
-		t.Fatalf("SetContentHash called %d times; want 1", len(files.stamped))
+		t.Fatalf("RecordRewrite called %d times; want 1", len(files.stamped))
 	}
 	got := files.stamped[0]
+	// The bytes that were there, not what the row said about them: a file
+	// replaced on disk is a new source, and this write must not hide that.
+	if was := sha256.Sum256([]byte("placeholder")); !bytes.Equal(got.From, was[:]) {
+		t.Errorf("from=%x want %x", got.From, was)
+	}
 	wantHash := sha256.Sum256([]byte("rezipped-bytes"))
 	if !bytes.Equal(got.Hash, wantHash[:]) {
 		t.Errorf("hash=%x want %x", got.Hash, wantHash)

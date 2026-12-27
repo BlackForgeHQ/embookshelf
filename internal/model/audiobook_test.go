@@ -280,3 +280,28 @@ func TestNextForRun(t *testing.T) {
 		})
 	}
 }
+
+// Every legal move of a run, over every pair of states, so a sixth state
+// is a decision here rather than a default.
+func TestAudiobookWriteSealsAConcludedRun(t *testing.T) {
+	t.Parallel()
+
+	legal := map[AudiobookState][]AudiobookState{
+		AudiobookPending:  nil,
+		AudiobookRunning:  {AudiobookPending, AudiobookFailed},
+		AudiobookReady:    {AudiobookPending, AudiobookRunning},
+		AudiobookFailed:   {AudiobookPending, AudiobookRunning},
+		AudiobookCanceled: {AudiobookPending, AudiobookRunning},
+	}
+	for _, to := range AllAudiobookStates() {
+		from, declared := legal[to]
+		if !declared {
+			t.Fatalf("no expected moves into %q", to)
+		}
+		for _, state := range AllAudiobookStates() {
+			if got, want := AudiobookWrite(to).Admits(state), stateIn(from, state); got != want {
+				t.Errorf("%s -> %s allowed = %v, want %v", state, to, got, want)
+			}
+		}
+	}
+}

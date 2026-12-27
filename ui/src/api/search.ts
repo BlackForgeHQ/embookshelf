@@ -29,6 +29,9 @@ export type SearchSuggestResult = {
   libraries: Array<SuggestLibrary>
 }
 
+/** Every search, whatever was typed. */
+export const searchesQueryKey = ["search"] as const
+
 // searchQueryKey is the shared TanStack Query key. Same key is used by
 // the inline combobox and the global palette so two surfaces with the
 // same input share one network call.

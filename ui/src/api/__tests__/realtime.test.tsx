@@ -216,6 +216,21 @@ describe("shared-shelf handlers", () => {
   })
 })
 
+// Every viewer gets the event, so it must not reload the listing of a viewer
+// who is looking at something else.
+it("reloads only the changed shared shelf's own listing", () => {
+  const [changed, other] = ["public:top-picks", "to-read"].map((shelf) => ["books", { shelf }])
+  for (const key of [changed!, other!, ["shelves"]]) queryClient.setQueryData(key, {})
+  renderHook(() => useRealtime(), { wrapper })
+
+  act(() => {
+    onlySource().emit("shelf.public.updated", JSON.stringify({ slug: "public:top-picks" }))
+  })
+
+  const marked = (key: ReadonlyArray<unknown>) => queryClient.getQueryState(key)?.isInvalidated
+  expect([marked(changed!), marked(other!), marked(["shelves"])]).toEqual([true, false, true])
+})
+
 describe("book-scoped artifact events (#349)", () => {
   // The events must bust the keys the panels actually read. The old
   // handlers invalidated ["book", id] alone — which the guide and

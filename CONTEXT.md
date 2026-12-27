@@ -129,11 +129,17 @@ A virtual view of books a user has not manually placed on any **regular** shelf.
 
 Shared shelves (see below) do **not** count as curation for the viewer — the test still considers only shelves the viewer owns. A book that sits on admin's shared "Top Picks" but on no shelf of mine is still Unshelved for me.
 
+### Library view
+
+`libraryView(search, shelves, libraries)` in `ui/src/lib/libraryView.ts`; what the library page is showing, worked out from its URL: the request, the title, the subtitle and the words for an empty result. One value, so the page cannot list one set of books under the name of another. All of it lives in the URL (library, shelf, [[Unshelved]], format, sort), and every part narrows the same listing.
+
+On the server the listing is `BookRepo.Search`, whatever narrows it. A shelf is a filter there (`SearchParams.Shelf`): stored membership for a regular or [[Shared shelf]], the rule for a smart one. `ShelfService.Find` decides whether the viewer may see the shelf before it becomes one. The response's `total` is how many books match, not how many were sent.
+
 ### Shared shelf
 
 A regular shelf that an admin has flipped public so every user sees it in their sidebar under a dedicated `SHARED` section. Stored as `shelves.is_public = true`; the same row backs every viewer (one row, many readers — admin's edits propagate). Only admins can publish, and only their own shelves (`user_id = caller.id`). Smart shelves cannot be shared — a CHECK constraint forbids `is_public = true AND is_smart = true`, because smart-shelf rules touch per-user fields (rating, progress) that don't translate cross-user.
 
-URL form is `?shelf=public:<slug>` (and the matching `/api/v1/shelves/public:<slug>/...`); the prefix disambiguates from the per-user `(user_id, slug)` index. Slug uniqueness across public shelves is enforced by a partial unique index on `shelves(slug) WHERE is_public = true`. Mutations (add/remove book, rename, accent, un-publish, delete) are owner-only — non-owners cannot curate. Non-owners never see shared shelves in the "Add to shelf" picker, only in the sidebar.
+URL form is `?shelf=public:<slug>` (and the matching `/api/v1/shelves/public:<slug>/...`); the prefix disambiguates from the per-user `(user_id, slug)` index. That is the shelf's **address** (`model.Shelf.Address`), and every answer that names a shelf gives it: the shelf list, a book's shelves, search, MCP and the events. The bare slug stays inside the database. Slug uniqueness across public shelves is enforced by a partial unique index on `shelves(slug) WHERE is_public = true`. Mutations (add/remove book, rename, accent, un-publish, delete) are owner-only — non-owners cannot curate. Non-owners never see shared shelves in the "Add to shelf" picker, only in the sidebar.
 
 Realtime updates fan out via a broadcast channel on `/events` (`shelf.public.updated` / `shelf.public.removed`); per-user events stay scoped. Un-publishing or deleting redirects active viewers back to `/library` with a toast — the shelf vanishes softly rather than 404-ing them mid-page. Admin role demotion auto un-publishes any public shelves the demoted user owns.
 
@@ -471,6 +477,8 @@ The cap is the comic one in kind (`readCappedEntry`): an entry that expands past
 
 `service.Staleness` / `NewStaleness(hash)`; the badge composition stated once (#340): the artifact state's `CanBeStale` gate, then `model.Stale` over the current-hash lookup. Consumed by the handler badge (`sourceStale`), the audiobook preflight and the markdown feed — it used to be composed three times across two tiers, each with its own nil-policy comment. The one nil policy: a nil lookup (an install with no library store) reads as never stale, the same reads-as-fresh degrade `model.Stale` gives an empty hash; the warn on an unresolvable library stays upstream in [[Primary hash]].
 
+Stale means the *text* may differ, not that the bytes do. An edit embedded in the book's own file changes the bytes only, so `MetadataWriter` reports it through `FileRepo.RecordRewrite`, which moves the recorded source hash of everything made from the replaced bytes along with the file's. A title edit therefore leaves a [[Generated EPUB]] current, with the old title printed in it until it is regenerated.
+
 ### Rendition finishing tail
 
 `task.renditionFinish`; the tail every converter worker ends with, the way [[Rendition prelude]] owns the head (#341): the staged file's lifetime (`cleanup`), the rejection verdict (`convert` — a `ConvertRejectedError` is the document itself refusing, so it is permanent), and the read-source-hash-before-Record ordering (`finish`), which used to be an invariant enforced by the same comment in both workers and is structural now. A worker declares only its converter call and its seal; the two `MarkReady` signatures differ per artifact and the seal closure absorbs it. The status side got the same treatment in #339: `renditionStatusSpec` is the third struct spec of the rendition route seam, declaring each artifact's no-row answer (markdown and the EPUB answer 200 `{state:"none"}`, the narration and the guide 404) instead of the ladder the 404 pair used to copy.
@@ -653,7 +661,7 @@ Candidate matches presented to the user for review before persisting. Streamed o
 
 ### Auto-enrich
 
-`EnrichmentService.AutoEnrich(ctx, book)`; headless background gap-fill triggered by [[Approve]], which reads the enable setting and queues a `bookdrop.auto_enrich` job (`task.BookDropAutoEnrich`) — the worker re-reads the book row and calls this, so nothing runs on the approving caller's goroutine and a provider that was down is retried by River. Empty-only policy carried by `ApplyOptions{OnlyEmpty: true}`, an explicit argument (ADR-0012 §2): fill blank fields, leave populated ones alone. The stored `*_locked` columns are never written by this path — they record the user's intent only. The earlier implementation synthesised a lock overlay instead and persisted it, permanently locking every auto-enriched book on every field it already had. Prefers ISBN chain; falls back to `Search` with Confidence ≥ 70 threshold. Triggers `TriggerAutoEnrichment` — ADR-0001 §3 keeps this off the in-file embedded write path.
+`EnrichmentService.AutoEnrich(ctx, book)`; headless background gap-fill triggered by [[Approve]], which reads the enable setting and queues a `bookdrop.auto_enrich` job (`task.BookDropAutoEnrich`) — the worker re-reads the book row and calls this, so nothing runs on the approving caller's goroutine and a round nobody answered (`ErrNoProviderAnswered`) is retried by River, up to eight times over about an hour. A provider that answered with no match ends the job. Empty-only policy carried by `ApplyOptions{OnlyEmpty: true}`, an explicit argument (ADR-0012 §2): fill blank fields, leave populated ones alone. The stored `*_locked` columns are never written by this path — they record the user's intent only. The earlier implementation synthesised a lock overlay instead and persisted it, permanently locking every auto-enriched book on every field it already had. Prefers ISBN chain; falls back to `Search` with Confidence ≥ 70 threshold. Triggers `TriggerAutoEnrichment` — ADR-0001 §3 keeps this off the in-file embedded write path.
 
 ### ProviderSettingsService
 
@@ -689,11 +697,13 @@ Enforced on the caller's URL **and on every redirect target**, via `coverRedirec
 
 The in-process result cache inside `EnrichmentService`, keyed by normalized `(title|author|isbn)` with a 5-minute TTL. Exists to protect provider quota — Google Books allows roughly 100 requests per 100s per IP, and an admin tabbing between books burns that fast.
 
+Holds only what a provider said: a round nobody answered or the caller left is not cached (ADR-0013 §5).
+
 Its freshness rules are asymmetric and worth knowing before relying on either entry point: **`Search` is cached, `SearchStream` is not**, and editing provider settings does **not** invalidate it, so an admin who fixes an API key can still see a stale match list until the TTL lapses. This is pinned by tests rather than changed — the quota protection is deliberate — but it is a property callers must know, not one they can discover from a signature.
 
 ### Graceful degrade
 
-Fan-out policy: per-provider error → log + write to health table + return nil from goroutine; siblings unaffected. `errgroup` is used purely for ctx propagation (client disconnect cancels all in-flight HTTP calls), **not** for error short-circuit. `_ = g.Wait()` is deliberate. ADR-0013. Don't "fix" it.
+Fan-out policy: per-provider error → log + write to health table; siblings unaffected, and one answer is enough for a result. When every provider asked has failed, the round is `ErrNoProviderAnswered`, never "no match". A provider with nothing to ask (`provider.ErrNotAsked`) and a caller who left count as neither. `EnrichmentService.fanOut` is the one place this lives. ADR-0013.
 
 **Selection degrades closed, execution degrades open** (ADR-0013 §4). A provider that fails mid-fan-out is skipped and the rest continue; a failure to read `provider_settings` — which decides who runs at all — fails the search instead, rather than querying providers an admin disabled.
 
@@ -753,6 +763,8 @@ The hazard worth knowing: several call sites still branch on `book.format`, and 
 
 The saved position stands until the renderer reports, and the last known progress stands whenever a renderer knows the place but not how far through it is, which is an EPUB until it has been indexed. `fail` counts only while opening: one comic page that will not load is not a book that will not open. How far a page is through a paged book is `pageProgress` in `lib/locator.ts`, and a one-page book is finished by being open.
 
+A sitting begins once the server has said where the book was left, since the cached answer may be from before it was read on another device. `start` is that place, fixed until the reader closes: the renderer opens at it, and reloading the book changes nothing on screen. Every write also moves the app's cached copy of the book, and once the server has it, the lists, shelves and stats that show progress reload.
+
 **Distinct** from a shared shell, which ADR-0029 rejects: the session knows no format, no imperative handle and no layout. **Distinct** from `reading_sessions`, the time-spent rows behind the reading stats.
 
 ### Narratable format
@@ -807,9 +819,11 @@ They share the three state sets, which are the only statement of "which states m
 
 - `LiveStates` (pending, running) — a run that can still move under its own steam; the `From` guard on every transition a concluded run must refuse.
 - `TerminalStates` (ready, failed, canceled) — concluded. Rendered into SQL through `StateStrings` for the [[Staging area]] reclaim predicate and `Start`'s replaceable-run guard, the same way `Transition.FromStrings` renders a transition's `From`.
-- `SealedStates` (ready, canceled) — an outcome nothing may add to. Both workers ask `state.Sealed()`: the segment worker to skip before an engine call, finalize to refuse to assemble, sweeping staging if the reason is a cancel.
+- `SealedStates` (ready, canceled) — an outcome nothing may add to. The segment worker asks `state.Sealed()` before an engine call and Retry before it queues anything.
 
 Sealed is Terminal minus `failed`, and that one state is the whole reason there are two dispositions: a failed run has concluded, and it is also exactly what Retry acts on.
+
+Which moves a run may make is one declaration too: `model.AudiobookWrite(to)` returns the transition with every state it is allowed from, as `RenditionWrite` does for the [[Rendition lifecycle]]. A concluded run moves nowhere except `failed → running`, on Retry, so a worker reporting late cannot mark a finished narration failed. `AudiobookService.transition` answers moved, refused or error, and callers that act on the move check it: Cancel deletes the staged audio only when the cancel landed.
 
 ### Run generation
 
@@ -829,7 +843,7 @@ Boundaries come from EPUB spine items, titles from a `toc.ncx` / EPUB3 `nav` par
 
 The split itself happens twice: once at plan time, and again in every segment job, because the EPUB stays the source of truth for what a character range contains rather than a stored copy of the prose. Both go through `service.SegmentBook` at the run's own pinned cap, so the two cannot disagree by construction, and `service.SegmentTextAt` refuses a segment whose re-extracted range is not the one the planner stored. That check is the [[Alignment map]] earning its storage: a book re-uploaded with a paragraph added keeps its segment count and moves every later offset, which the segment-count comparison this replaced waved through and narrated from text nobody planned.
 
-Chapter granularity is load-bearing twice over: a book-length job would outlive River's ~1h JobRescuer window and be silently re-run and re-billed, and a failure at call 170 of 180 would otherwise cost the whole book. On failure the run fails but every completed segment is retained; Retry re-enqueues every segment that is not `done` — `running` and `retrying` included, since a worker or a queue that gave up leaves a row nothing else will move.
+Chapter granularity is load-bearing twice over: a book-length job would outlive River's ~1h JobRescuer window and be silently re-run and re-billed, and a failure at call 170 of 180 would otherwise cost the whole book. On failure the run fails but every completed segment is retained; Retry re-enqueues every segment that is not `done` — `running` and `retrying` included, since a worker or a queue that gave up leaves a row nothing else will move. It does so on a `running` run too: the segment and finalize jobs are `jobs.Exclusive`, so whatever is still in flight is not bought twice. A result that could not be saved goes back to the queue, and the next try reads the audio from the [[Staging area]] instead of calling the engine again.
 
 A segment's states are `pending → running → done`, or `failed`, or **`retrying`** — the one the queue is going to try again (ADR-0032). It is a state rather than a flavour of failure because [[Coverage]] counts `failed` as settled and a settled failure concludes the run: a sibling landing while a retry was still in flight therefore failed a run whose segments all eventually succeeded, and the retry that then arrived was a no-op against a run the disposition refuses to act on. The worker writes `retrying` for a transient failure while attempts remain and `failed` on the last one, so the deferral lasts exactly as long as something is still going to run. Which attempt it is comes from `jobs.Attempt{Number, Max}`, a plain value the [[Job registry]]'s River adapter fills in for every work function — `internal/task` still does not import River.
 
@@ -853,7 +867,7 @@ Persisted from the first version even though cross-rendition sync itself is defe
 
 `${DATA_PATH}/audiobooks/{book_id}/{generation}/`; where per-Segment MP3s live until finalize concatenates them. Local filesystem, outside `storage.Storage`, following the `coverstore` precedent for derived bytes — the output is not a library artifact until it is finished.
 
-Scoped by [[Run generation]] so a superseded worker physically cannot touch the live run's bytes: `WriteSegment` is `os.WriteFile`, which is not atomic, and the two plans can differ in voice, engine or cap, so the same `seq` of two runs is not the same audio. Clean and the sweep still take the whole book directory, and finalize reads each segment back by the `staged_path` on its row rather than deriving one.
+Scoped by [[Run generation]] so a superseded worker physically cannot touch the live run's bytes: the two plans can differ in voice, engine or cap, so the same `seq` of two runs is not the same audio. Clean and the sweep still take the whole book directory, and finalize reads each segment back by the `staged_path` on its row rather than deriving one.
 
 Finalize joins the frames byte-wise (same engine, voice and settings across a run, so no transcode and no muxer), writes ID3v2 `CTOC`/`CHAP` chapter frames plus standard tags and cover art, hands the single file to `Placer`, and clears staging.
 
@@ -863,7 +877,7 @@ MP3 rather than M4B because every engine emits MP3 and none emits M4B; M4B needs
 
 ### Reconcile-on-read
 
-Where a stranded [[Audiobook run]] recovers. `AudiobookService.Status` reads the run and its [[Coverage]] and applies `NextForRun` before it answers, so the poll the UI already makes every four seconds is also what re-dispatches a finalize job a crash lost. `Retry` asks the sibling rule — `NextForRecovery`, see [[Run disposition]] — first, ahead of its already-running and nothing-outstanding refusals, both of which used to fire on precisely the stranded run.
+Where a stranded [[Audiobook run]] recovers. `AudiobookService.Status` reads the run and its [[Coverage]] and applies `NextForRun` before it answers, so the poll the UI already makes every four seconds is also what re-dispatches a finalize job a crash lost. `Retry` asks the sibling rule — `NextForRecovery`, see [[Run disposition]] — first, ahead of its nothing-outstanding refusal, which used to fire on precisely the stranded run. Eight polls ask for one finalize, not eight: the job is `jobs.Exclusive` per [[Run generation]]. The cost is that a finalize killed with the process stays "running" in the queue until River rescues it, up to an hour.
 
 Chosen over the two alternatives deliberately. It cannot live in the write alone: `RecordSegment` commits to Postgres and the finalize job goes to River, two systems no transaction spans. And a sweeper would be a second schedule carrying a second copy of the completeness rule, running hourly, for an observation already happening on every page load. Best effort by construction — a queue that is down costs the recovery, not the read.
 

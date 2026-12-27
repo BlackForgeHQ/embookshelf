@@ -3,6 +3,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,20 @@ func toEnrichMatchDTO(m provider.Match) enrichMatchDTO {
 	}
 }
 
+// writeSearchError answers a provider search that has no result to give. A
+// round nobody answered is the providers' failure and says so, rather than
+// passing for "no match"; a caller who has gone needs no answer.
+func writeSearchError(c *gin.Context, op string, err error) {
+	switch {
+	case errors.Is(err, service.ErrNoProviderAnswered):
+		writeError(c, http.StatusBadGateway, err.Error())
+	case errors.Is(err, context.Canceled):
+		c.Abort()
+	default:
+		writeServerError(c, op, err)
+	}
+}
+
 // EnrichSearch fans a metadata query across every configured provider and
 // returns merged, confidence-sorted matches. Query params override the
 // book's stored title/author so the user can refine the search from the
@@ -79,7 +94,7 @@ func (h *Handler) EnrichSearch(c *gin.Context, s bookScope) {
 
 	result, err := h.enrich.Search(c.Request.Context(), q)
 	if err != nil {
-		writeServerError(c, "enrich search", err)
+		writeSearchError(c, "enrich search", err)
 		return
 	}
 
@@ -278,7 +293,7 @@ type isbnLookupReq struct {
 }
 
 // EnrichISBNLookup runs the ISBN chain and returns the best candidate
-// or 404 if no provider has a hit. Used by bulk import flows that want
+// or 404 if no provider has a hit, 502 if none of them answered. Used by bulk import flows that want
 // a one-shot metadata fetch from a bare ISBN.
 func (h *Handler) EnrichISBNLookup(c *gin.Context, _ string) {
 	var body isbnLookupReq
@@ -291,7 +306,7 @@ func (h *Handler) EnrichISBNLookup(c *gin.Context, _ string) {
 	}
 	match, src, err := h.enrich.LookupByISBN(c.Request.Context(), body.ISBN)
 	if err != nil {
-		writeServerError(c, "isbn lookup", err)
+		writeSearchError(c, "isbn lookup", err)
 		return
 	}
 	if match == nil {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -218,48 +219,54 @@ func (h *Handler) Libraries(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"libraries": out})
 }
 
-// Books lists books in a library. Query params:
+// maxBooksWindow bounds one listing response.
+const maxBooksWindow = 10_000
+
+// Books lists books. Every parameter narrows or arranges the same listing,
+// so they combine:
 //
 //	?library=<slug>   restrict to one library (empty = all)
-//	?shelf=<slug>     restrict to a user shelf (wins over library when both are set)
+//	?shelf=<slug>     restrict to one shelf, public:<slug> for a shared one
+//	?unshelved=1      restrict to books on no shelf; ignored with ?shelf=
 //	?q=<text>         full-text search (title/author/description via tsv)
 //	?format=EPUB,PDF  comma-separated format filter
-//	?sort=            title|author|recent|year|rating (default: title)
-//	?limit=           client-side hint; server caps at 500 today
+//	?sort=            title|author|recent|year|rating; the default is newest
+//	                  first on a shelf and when unshelved, by title otherwise
+//	?limit=           how many to return, 500 when absent
+//
+// total is how many match, which is more than were returned when the limit
+// cut the list short.
 func (h *Handler) Books(c *gin.Context, userID string) {
-	// Shelf filter short-circuits the library search — shelf membership is
-	// a per-user concept that lives in its own join table.
-	if shelfSlug := strings.TrimSpace(c.Query("shelf")); shelfSlug != "" {
-		books, err := h.shelf.Books(c.Request.Context(), userID, shelfSlug, strings.TrimSpace(c.Query("sort")))
-		if err != nil {
-			if errors.Is(err, repo.ErrNotFound) {
-				// Unknown shelf slug → treat as empty rather than 500.
-				// The dashboard links to well-known slugs (e.g. "reading")
-				// that may not exist for a fresh user yet.
-				writeBooksPayload(c, nil)
-				return
-			}
-			writeServerError(c, "shelf books", err)
-			return
-		}
-		writeBooksPayload(c, books)
-		return
-	}
-
+	limit, _ := strconv.Atoi(c.Query("limit"))
 	params := model.SearchParams{
 		Query:     strings.TrimSpace(c.Query("q")),
 		Sort:      strings.TrimSpace(c.Query("sort")),
 		Format:    splitCSV(c.Query("format")),
 		Unshelved: c.Query("unshelved") == "1",
+		Limit:     min(limit, maxBooksWindow),
 	}
-	library := strings.TrimSpace(c.Query("library"))
+	if slug := strings.TrimSpace(c.Query("shelf")); slug != "" {
+		shelf, err := h.shelf.Find(c.Request.Context(), userID, slug)
+		if errors.Is(err, repo.ErrNotFound) {
+			// Unknown shelf slug → treat as empty rather than 500.
+			// The dashboard links to well-known slugs (e.g. "reading")
+			// that may not exist for a fresh user yet.
+			writeBooksPayload(c, nil, 0)
+			return
+		}
+		if err != nil {
+			writeServerError(c, "find shelf", err)
+			return
+		}
+		params.Shelf = &shelf
+	}
 
-	books, _, err := h.books.Search(c.Request.Context(), userID, library, params)
+	books, total, err := h.books.Search(c.Request.Context(), userID, strings.TrimSpace(c.Query("library")), params)
 	if err != nil {
 		writeServerError(c, "books search", err)
 		return
 	}
-	writeBooksPayload(c, books)
+	writeBooksPayload(c, books, total)
 }
 
 // bookPatch is the PATCH /books/:id body. Every field is optional — pointer
@@ -466,16 +473,15 @@ func (h *Handler) BookDetail(c *gin.Context, s bookScope) {
 }
 
 // writeBooksPayload projects a repo result into the list envelope the SPA
-// expects: `{ books, total }`. Total mirrors the returned slice length
-// today (the repo caps at 500) — a cursor + total split is a future slice.
-func writeBooksPayload(c *gin.Context, books []model.Book) {
+// expects: `{ books, total }`, total being how many match in all.
+func writeBooksPayload(c *gin.Context, books []model.Book, total int) {
 	out := make([]bookDTO, 0, len(books))
 	for _, b := range books {
 		out = append(out, toBookDTO(b))
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"books": out,
-		"total": len(out),
+		"total": total,
 	})
 }
 

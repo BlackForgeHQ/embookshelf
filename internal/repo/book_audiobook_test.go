@@ -475,10 +475,7 @@ func TestRecordSegmentDoesNotRefailAnAlreadyFailedRun(t *testing.T) {
 
 	// The caller applies that verdict. The transition reports that it
 	// moved the run, which is what publishes exactly once.
-	moved, err := audiobooks.Transition(ctx, bookID, model.Transition{
-		To: model.AudiobookFailed, From: []model.AudiobookState{model.AudiobookPending, model.AudiobookRunning, model.AudiobookReady, model.AudiobookCanceled},
-		Error: out.Coverage.FailureMessage(),
-	})
+	moved, err := audiobooks.Transition(ctx, bookID, failedWith(out.Coverage.FailureMessage()))
 	if err != nil {
 		t.Fatalf("Transition to failed: %v", err)
 	}
@@ -499,10 +496,7 @@ func TestRecordSegmentDoesNotRefailAnAlreadyFailedRun(t *testing.T) {
 
 	// A second FailRun is a no-op, so the retry cannot re-publish a
 	// failure the user was already told about.
-	moved, err = audiobooks.Transition(ctx, bookID, model.Transition{
-		To: model.AudiobookFailed, From: []model.AudiobookState{model.AudiobookPending, model.AudiobookRunning, model.AudiobookReady, model.AudiobookCanceled},
-		Error: "something else",
-	})
+	moved, err = audiobooks.Transition(ctx, bookID, failedWith("something else"))
 	if err != nil {
 		t.Fatalf("FailRun again: %v", err)
 	}
@@ -525,9 +519,7 @@ func TestRecordSegmentDoesNotFinalizeACanceledRun(t *testing.T) {
 	bookID, audiobooks := audiobookFixture(t, repotest.New(t), 1)
 	ctx := context.Background()
 
-	if _, err := audiobooks.Transition(ctx, bookID, model.Transition{
-		To: model.AudiobookCanceled, From: []model.AudiobookState{model.AudiobookPending, model.AudiobookRunning},
-	}); err != nil {
+	if _, err := audiobooks.Transition(ctx, bookID, model.AudiobookWrite(model.AudiobookCanceled)); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
 	out, err := audiobooks.RecordSegment(ctx, bookID, 0, runGeneration, doneResult(0))
@@ -641,9 +633,7 @@ func TestListStaleStagingReclaimsAPublishedRun(t *testing.T) {
 	if _, err := audiobooks.RecordSegment(ctx, bookID, 0, runGeneration, doneResult(0)); err != nil {
 		t.Fatalf("RecordSegment: %v", err)
 	}
-	if _, err := audiobooks.Transition(ctx, bookID, model.Transition{
-		To: model.AudiobookReady, From: []model.AudiobookState{model.AudiobookPending, model.AudiobookRunning},
-	}); err != nil {
+	if _, err := audiobooks.Transition(ctx, bookID, model.AudiobookWrite(model.AudiobookReady)); err != nil {
 		t.Fatalf("set ready: %v", err)
 	}
 	age(t, d, bookID, 14)
@@ -1006,20 +996,20 @@ func TestTransitionRefusesToMoveAConcludedRun(t *testing.T) {
 	}
 }
 
+// failedWith is the move AudiobookService.FailRun makes.
+func failedWith(msg string) model.Transition {
+	t := model.AudiobookWrite(model.AudiobookFailed)
+	t.Error = msg
+	return t
+}
+
 // The moved flag is the other half of the guard: it is what keeps the
 // SSE publish to one when two segments settle a run at the same instant.
 func TestTransitionReportsWhetherTheRowMoved(t *testing.T) {
 	bookID, audiobooks := audiobookFixture(t, repotest.New(t), 2)
 	ctx := context.Background()
 
-	fail := model.Transition{
-		To: model.AudiobookFailed,
-		From: []model.AudiobookState{
-			model.AudiobookPending, model.AudiobookRunning,
-			model.AudiobookReady, model.AudiobookCanceled,
-		},
-		Error: "1 of 2 segments failed",
-	}
+	fail := failedWith("1 of 2 segments failed")
 
 	first, err := audiobooks.Transition(ctx, bookID, fail)
 	if err != nil {
@@ -1056,10 +1046,10 @@ func TestTransitionGuardAgreesWithTheModel(t *testing.T) {
 		// ANY('{}') says too — and is the case a hand-written IN list
 		// would render as invalid SQL rather than as a refusal.
 		{To: model.AudiobookFailed},
-		{To: model.AudiobookCanceled, From: model.LiveStates()},
 		{To: model.AudiobookFailed, From: model.AllAudiobookStates()},
 	}
 	for _, s := range model.AllAudiobookStates() {
+		guards = append(guards, model.AudiobookWrite(s))
 		guards = append(guards, model.Transition{
 			To: model.AudiobookFailed, From: []model.AudiobookState{s},
 		})

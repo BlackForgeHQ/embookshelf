@@ -64,6 +64,8 @@ export async function fetchRecentAnnotations(
 // in one call.
 export const bookAnnotationsQueryKey = (bookId: string) =>
   ["annotations", bookId] as const
+/** Every list of notes, one book's or all of them. */
+export const annotationsQueryKey = ["annotations"] as const
 export const recentAnnotationsQueryKey = ["annotations", "recent"] as const
 
 export const bookAnnotationsQuery = (bookId: string) =>

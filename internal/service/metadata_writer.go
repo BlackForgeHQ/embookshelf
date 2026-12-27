@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/blackforge/embookshelf/internal/fileproc"
+	"github.com/blackforge/embookshelf/internal/hashing"
 	"github.com/blackforge/embookshelf/internal/layout"
 	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/sidecar"
@@ -69,7 +70,7 @@ type EmbedderDispatcher func(format string) (fileproc.Embedder, error)
 // FileMetadataRepo is the slice of *repo.FileRepo we depend on.
 // Defined here so tests can fake it.
 type FileMetadataRepo interface {
-	SetContentHash(ctx context.Context, fileID string, hash []byte, size int64, mtime time.Time) error
+	RecordRewrite(ctx context.Context, fileID string, from, to []byte, size int64, mtime time.Time) error
 }
 
 // MetadataWriterDeps groups the dependencies MetadataWriter needs.
@@ -480,7 +481,8 @@ func (w *MetadataWriter) lookupHandle(ctx context.Context, b model.Book) *Librar
 // and BackendID == nil). Returns true on success; logs and returns
 // false on any per-step failure (no-format-embedder, open, embed,
 // put). Stamps files.content_hash on success when a Files repo is
-// wired.
+// wired, vouching that only metadata changed: whatever was made from the
+// old bytes is still current.
 func (w *MetadataWriter) embedAndStamp(ctx context.Context, b model.Book, handle *LibraryHandle) error {
 	emb, err := w.deps.Dispatch(b.Format)
 	if err != nil {
@@ -506,6 +508,14 @@ func (w *MetadataWriter) embedAndStamp(ctx context.Context, b model.Book, handle
 		return err
 	}
 	defer func() { _ = src.Close() }()
+	// Hashed here rather than read off the row, which can be out of date: a
+	// file replaced on disk is a new source, and vouching for it would hide
+	// that.
+	from, _, err := hashing.HashFile(ctx, handle.Storage, key)
+	if err != nil {
+		slog.Warn("metadata writer: hash source", "book_id", b.ID, "key", key, "err", err)
+		return err
+	}
 	in := fileproc.EmbedInput{EditableMetadata: b.Editable()}
 	out, err := emb.Embed(ctx, src, in)
 	if err != nil {
@@ -518,8 +528,8 @@ func (w *MetadataWriter) embedAndStamp(ctx context.Context, b model.Book, handle
 	}
 	if w.deps.Files != nil {
 		sum := sha256.Sum256(out)
-		if err := w.deps.Files.SetContentHash(ctx, f.ID, sum[:], int64(len(out)), time.Now().UTC()); err != nil {
-			slog.Warn("metadata writer: set content hash", "file_id", f.ID, "err", err)
+		if err := w.deps.Files.RecordRewrite(ctx, f.ID, from, sum[:], int64(len(out)), time.Now().UTC()); err != nil {
+			slog.Warn("metadata writer: record rewrite", "file_id", f.ID, "err", err)
 		}
 	}
 	return nil

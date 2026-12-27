@@ -37,6 +37,10 @@ const stored: Settings = {
 }
 
 let served: Settings = stored
+// The settings row cannot be read.
+let lost = false
+// What a save waits for before it lands.
+let onItsWay = Promise.resolve()
 const fetched = vi.fn()
 const submitted = vi.fn<(p: Payload) => void>()
 
@@ -54,10 +58,11 @@ function submittedAt(n: number): Payload {
 }
 
 const saveSettings: ApiMutation<Payload, Settings> = {
-  fn: (payload) => {
+  fn: async (payload) => {
     submitted(payload)
+    await onItsWay
     const { apiKey, ...rest } = payload
-    return Promise.resolve({ ...rest, keySet: apiKey !== "" || rest.keySet })
+    return { ...rest, keySet: apiKey !== "" || rest.keySet }
   },
   invalidates: [["settings"]],
 }
@@ -83,7 +88,9 @@ function setup() {
           key: ["settings"],
           fn: () => {
             fetched()
-            return Promise.resolve(served)
+            return lost
+              ? Promise.reject(new Error("unreachable"))
+              : Promise.resolve(served)
           },
         },
         initial,
@@ -123,6 +130,8 @@ async function refetch(next: Settings) {
 
 beforeEach(() => {
   served = stored
+  lost = false
+  onItsWay = Promise.resolve()
   renders = 0
   fetched.mockClear()
   submitted.mockClear()
@@ -326,6 +335,82 @@ describe("invariant 2 — an untouched secret submits empty, meaning keep", () =
   })
 })
 
+describe("invariant 3 — a save that landed is the truth until the server says otherwise", () => {
+  // A save that waits for its answer, and a settings row that cannot be read
+  // again after it.
+  async function saveThenLoseTheServer(
+    edit: (d: ReturnType<typeof setup>["result"]) => void,
+    whileSaving: (d: ReturnType<typeof setup>["result"]) => void = () => {}
+  ) {
+    const { result } = await hydrated()
+    act(() => edit(result))
+    let answer = () => {}
+    onItsWay = new Promise((resolve) => {
+      answer = resolve
+    })
+    act(() => result.current.save())
+    await waitFor(() => expect(submitted).toHaveBeenCalledOnce())
+    act(() => whileSaving(result))
+    lost = true
+    act(() => answer())
+    await waitFor(() => expect(result.current.saving).toBe(false))
+    await waitFor(() => expect(fetched).toHaveBeenCalledTimes(2))
+    return result
+  }
+
+  it("shows what was saved, and saves it again, when the reload fails", async () => {
+    const result = await saveThenLoseTheServer((d) =>
+      d.current.patch("model", "mine")
+    )
+    expect(result.current.value.model).toBe("mine")
+    expect(result.current.dirty).toBe(false)
+
+    act(() => result.current.patch("baseUrl", "http://other/v1"))
+    act(() => result.current.save())
+    await waitFor(() => expect(submitted).toHaveBeenCalledTimes(2))
+    expect(submittedAt(1).model).toBe("mine")
+  })
+
+  it("keeps what was typed while the save was on its way", async () => {
+    const result = await saveThenLoseTheServer(
+      (d) => {
+        d.current.patch("model", "mine")
+        d.current.secret("apiKey").set("sk-first")
+      },
+      (d) => {
+        d.current.patch("baseUrl", "http://late/v1")
+        d.current.secret("apiKey").set("sk-second")
+      }
+    )
+    expect(result.current.value).toMatchObject({
+      model: "mine",
+      baseUrl: "http://late/v1",
+    })
+    expect(result.current.secret("apiKey").value).toBe("sk-second")
+    expect(result.current.dirty).toBe(true)
+  })
+
+  // The row still says no key is stored. Sending that back means "clear".
+  it("does not clear a key the save before just stored", async () => {
+    served = { ...stored, keySet: false }
+    const result = await saveThenLoseTheServer((d) =>
+      d.current.secret("apiKey").set("sk-new")
+    )
+    act(() => result.current.save())
+    await waitFor(() => expect(submitted).toHaveBeenCalledTimes(2))
+    expect(submittedAt(1)).toMatchObject({ apiKey: "", keySet: true })
+  })
+
+  it("takes the server's answer even when it is the row from before", async () => {
+    const { result } = await hydrated()
+    act(() => result.current.patch("model", `${stored.model} `))
+    act(() => result.current.save()) // the server trims it back
+    await waitFor(() => expect(submitted).toHaveBeenCalledOnce())
+    await waitFor(() => expect(result.current.value.model).toBe(stored.model))
+    expect(result.current.dirty).toBe(false)
+  })
+})
+
 describe("dirtiness", () => {
   it("counts a touched secret even when no field changed", async () => {
     const { result } = await hydrated()
@@ -370,17 +455,49 @@ describe("useDraft", () => {
     expect(result.current.value.model).toBe("mine")
   })
 
-  it("settles onto the current draft so the next source can land", () => {
+  it("keeps a landed save until the next source arrives", () => {
     const { result, rerender } = renderHook(
       ({ source }: { source: Settings }) => useDraft(source, initial),
       { initialProps: { source: stored } }
     )
     act(() => result.current.patch("model", "mine"))
-    act(() => result.current.settle())
+    let landed = () => {}
+    act(() => {
+      landed = result.current.submit()
+    })
+    act(() => landed())
+    expect(result.current.value.model).toBe("mine")
     expect(result.current.dirty).toBe(false)
 
     rerender({ source: { ...stored, model: "theirs" } })
     expect(result.current.value.model).toBe("theirs")
+  })
+
+  // The providers list writes the response into the cache before the row
+  // hears that its save landed.
+  it("takes a source that arrived just before the save landed", () => {
+    const { result, rerender } = renderHook(
+      ({ source }: { source: Settings }) => useDraft(source, initial),
+      { initialProps: { source: stored } }
+    )
+    act(() => result.current.patch("model", " mine "))
+    let landed = () => {}
+    act(() => {
+      landed = result.current.submit()
+    })
+    rerender({ source: { ...stored, model: "mine" } })
+    act(() => landed())
+    expect(result.current.value.model).toBe("mine")
+  })
+
+  it("keeps everything typed when the save is refused", () => {
+    const { result } = renderHook(() => useDraft(stored, initial))
+    act(() => result.current.patch("model", "mine"))
+    act(() => result.current.secret("key").set("sk-new"))
+    act(() => void result.current.submit())
+    expect(result.current.value.model).toBe("mine")
+    expect(result.current.secret("key").value).toBe("sk-new")
+    expect(result.current.dirty).toBe(true)
   })
 })
 

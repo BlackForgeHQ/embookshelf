@@ -185,7 +185,12 @@ func AudiobookSegment(
 		return nil
 	}
 
-	audioBytes, err := synthesizeSegment(ctx, a, cfg, run, deps)
+	// Already staged means an earlier try bought this audio and could not
+	// save the result.
+	audioBytes, err := deps.Staging.ReadSegment(a.BookID, a.Generation, a.Seq)
+	if err != nil {
+		audioBytes, err = synthesizeSegment(ctx, a, cfg, run, deps)
+	}
 	if errors.Is(err, errCanceled) {
 		slog.Debug("audiobook segment abandoned: run canceled", "book", a.BookID, "seq", a.Seq)
 		return nil
@@ -194,12 +199,12 @@ func AudiobookSegment(
 		if errors.Is(err, tts.ErrPermanent) || errors.Is(err, service.ErrNotNarratable) {
 			// Returning nil stops River retrying something that cannot
 			// improve; the failed row and its message carry the outcome.
-			recordSegment(ctx, deps, a, model.SegmentResult{
+			recErr := recordSegment(ctx, deps, a, model.SegmentResult{
 				State: model.SegmentFailed,
 				Error: err.Error(),
 			})
 			deps.publish(a.BookID)
-			return nil
+			return recErr
 		}
 		// Transient, and the row has to say which. A failure the queue is
 		// going to try again is outstanding, not settled: recorded as failed
@@ -216,45 +221,47 @@ func AudiobookSegment(
 		if attempt.Last() {
 			state = model.SegmentFailed
 		}
-		recordSegment(ctx, deps, a, model.SegmentResult{
+		return errors.Join(err, recordSegment(ctx, deps, a, model.SegmentResult{
 			State: state,
 			Error: err.Error(),
-		})
-		return err
+		}))
 	}
 
 	frames, durationMS, err := audio.Payload(audioBytes)
 	if err != nil {
-		recordSegment(ctx, deps, a, model.SegmentResult{
+		recErr := recordSegment(ctx, deps, a, model.SegmentResult{
 			State: model.SegmentFailed,
 			Error: fmt.Sprintf("engine returned unusable audio: %v", err),
 		})
 		deps.publish(a.BookID)
-		return nil
+		return recErr
 	}
 	path, err := deps.Staging.WriteSegment(a.BookID, a.Generation, a.Seq, frames)
 	if err != nil {
 		return fmt.Errorf("stage segment %d: %w", a.Seq, err)
 	}
 
-	recordSegment(ctx, deps, a, model.SegmentResult{
+	return recordSegment(ctx, deps, a, model.SegmentResult{
 		State:      model.SegmentDone,
 		StagedPath: path,
 		DurationMS: durationMS,
 	})
-	return nil
 }
 
 // recordSegment hands a segment's result to the module that owns what
 // follows from it.
 //
-// Deliberately does not return an error. A failure here is worth a log
-// and nothing more: returning it would hand River a segment to retry
-// whose audio is already staged and already paid for.
-func recordSegment(ctx context.Context, deps SegmentDeps, a jobs.AudiobookSegmentArgs, res model.SegmentResult) {
-	if err := deps.Advance.AdvanceAfterSegment(ctx, a.BookID, a.Seq, a.Generation, res); err != nil {
-		slog.Warn("audiobook: advance run", "book", a.BookID, "seq", a.Seq, "err", err)
+// An error means the result was not saved, and it goes back to River: a
+// run missing one result waits for it forever. The next try costs nothing
+// when the audio is staged. A result for a plan that has been replaced is
+// not an error, because there is nowhere left to save it (ADR-0031).
+func recordSegment(ctx context.Context, deps SegmentDeps, a jobs.AudiobookSegmentArgs, res model.SegmentResult) error {
+	err := deps.Advance.AdvanceAfterSegment(ctx, a.BookID, a.Seq, a.Generation, res)
+	if errors.Is(err, repo.ErrNotFound) {
+		slog.Warn("audiobook: result for a replaced run", "book", a.BookID, "seq", a.Seq, "err", err)
+		return nil
 	}
+	return err
 }
 
 // synthesizeSegment turns one segment's text into MP3 bytes.
