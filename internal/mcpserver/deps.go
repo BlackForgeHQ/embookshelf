@@ -36,7 +36,7 @@ type LibraryLister interface {
 
 type ShelfReader interface {
 	List(ctx context.Context, userID string) ([]model.Shelf, error)
-	Books(ctx context.Context, userID, slug, sort string) ([]model.Book, error)
+	Find(ctx context.Context, userID, slug string) (model.Shelf, error)
 	SlugsForBook(ctx context.Context, userID, bookID string) ([]string, error)
 }
 

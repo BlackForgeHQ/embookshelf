@@ -9,8 +9,23 @@ import type { RunView } from "@/lib/audiobookRun"
 // stops them drifting, the same arrangement the SSE catalog and the API
 // error-code union already use.
 //
-// Keep the list one entry per line: the Go test parses it by exact
+// Keep each list one entry per line: the Go test parses it by exact
 // anchor and fails loudly if it reads zero members.
+
+/** Every format a book in the library can have, for filters and rules. */
+export const BOOK_FORMATS = [
+  "EPUB",
+  "PDF",
+  "CBZ",
+  "M4B",
+  "MP3",
+  "MOBI",
+  "AZW3",
+  "FB2",
+] as const
+export type BookFormat = (typeof BOOK_FORMATS)[number]
+
+/** The formats that carry text a speech engine can read. */
 export const NARRATABLE_FORMATS = [
   "EPUB",
 ] as const

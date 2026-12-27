@@ -28,6 +28,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Button } from "@/components/ui/button"
+import { BOOK_FORMATS } from "@/lib/formats"
 
 // FieldMeta keeps the per-field metadata in one place: the operators the
 // wire accepts and whether the value is numeric. Mirrors the validation
@@ -408,7 +409,7 @@ function ValueInput({
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          {["EPUB", "PDF", "CBZ", "M4B"].map((f) => (
+          {BOOK_FORMATS.map((f) => (
             <SelectItem key={f} value={f}>
               {f}
             </SelectItem>

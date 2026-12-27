@@ -78,17 +78,17 @@ func (f fakeLibraries) List(context.Context) ([]model.Library, error) { return f
 
 type fakeShelves struct {
 	shelves []model.Shelf
-	books   map[string][]model.Book
 	slugs   []string
 }
 
 func (f fakeShelves) List(context.Context, string) ([]model.Shelf, error) { return f.shelves, nil }
-func (f fakeShelves) Books(_ context.Context, _, slug, _ string) ([]model.Book, error) {
-	b, ok := f.books[slug]
-	if !ok {
-		return nil, repo.ErrNotFound
+func (f fakeShelves) Find(_ context.Context, _, slug string) (model.Shelf, error) {
+	for _, sh := range f.shelves {
+		if sh.Slug == slug {
+			return sh, nil
+		}
 	}
-	return b, nil
+	return model.Shelf{}, repo.ErrNotFound
 }
 func (f fakeShelves) SlugsForBook(context.Context, string, string) ([]string, error) {
 	return f.slugs, nil
@@ -188,7 +188,6 @@ func newHarness() *harness {
 				{Slug: "best", Name: "Best of", UserID: "u2", IsPublic: true, OwnerName: "Bob"},
 				{Slug: "long", Name: "Long", UserID: "u1", IsSmart: true},
 			},
-			books: map[string][]model.Book{"reading": {{ID: bookID, Title: "Dune", Format: "EPUB"}}},
 			slugs: []string{"reading"},
 		},
 		Search:      h.suggest,
@@ -373,11 +372,16 @@ func TestListShelvesNamesKindsAndPublicSlugs(t *testing.T) {
 }
 
 func TestListShelfBooks(t *testing.T) {
-	cs := newHarness().connect(t, reader)
+	h := newHarness()
+	h.books.total = 42
+	cs := h.connect(t, reader)
 	var out shelfBooksOut
-	call(t, cs, "list_shelf_books", map[string]any{"slug": "reading"}, &out)
-	if len(out.Books) != 1 {
-		t.Fatalf("books = %+v", out.Books)
+	call(t, cs, "list_shelf_books", map[string]any{"slug": "reading", "sort": "title", "limit": 500, "offset": 0}, &out)
+	if out.Total != 42 || len(out.Books) != 1 {
+		t.Fatalf("out = %+v", out)
+	}
+	if p := h.books.params; p.Shelf == nil || p.Shelf.Slug != "reading" || p.Sort != "title" || p.Limit != maxSearchLimit {
+		t.Fatalf("search params = %+v", p)
 	}
 	if msg := errorText(t, call(t, cs, "list_shelf_books", map[string]any{"slug": "nope"}, nil)); msg != "shelf not found" {
 		t.Fatalf("unknown shelf error = %q", msg)

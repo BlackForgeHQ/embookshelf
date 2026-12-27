@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useState } from "react"
 
 import type { Book } from "@/api/books"
 import { booksQuery, librariesQuery, shelvesQuery } from "@/api/books"
@@ -20,7 +20,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import type { LibraryLayout, LibrarySort } from "@/lib/routes"
+import { BOOK_FORMATS } from "@/lib/formats"
+import type { LibraryView } from "@/lib/libraryView"
+import { LIBRARY_WINDOW, libraryView } from "@/lib/libraryView"
+import type { LibraryLayout, LibrarySearch, LibrarySort } from "@/lib/routes"
 import { parseLibrarySearch, paths } from "@/lib/routes"
 import { useRouteSearch } from "@/hooks/useRoute"
 import { useAppRouter } from "@/lib/navigation"
@@ -28,109 +31,36 @@ import { useAppRouter } from "@/lib/navigation"
 type Layout = LibraryLayout
 type SortKey = LibrarySort
 
-// sortKeyToApi maps our local UI sort terms onto the backend's vocabulary.
-// The backend uses "recent" for created_at DESC; the UI calls it "added".
-function sortKeyToApi(k: SortKey): "title" | "author" | "recent" | "rating" {
-  return k === "added" ? "recent" : k
-}
-
-export default function LibraryView() {
+export default function LibraryPage() {
   const router = useAppRouter()
   const search = useRouteSearch(parseLibrarySearch)
-  const {
-    shelf: activeShelf,
-    library: activeLibrary,
-    layout: layoutSearch,
-    unshelved: unshelvedSearch,
-    sort: sortSearch,
-  } = search
-  const layout: Layout = layoutSearch ?? "grid"
-  const isUnshelved = unshelvedSearch === "1"
-  const sortBy: SortKey = sortSearch ?? "title"
+  const layout: Layout = search.layout ?? "grid"
+  const sortBy: SortKey = search.sort ?? "title"
 
-  const [filterFormat, setFilterFormat] = useState<string | null>(null)
+  const libraries = useApiQuery(librariesQuery)
+  const shelves = useApiQuery(shelvesQuery)
+  const view = libraryView(search, shelves.data, libraries.data)
 
-  const setSortBy = (next: SortKey) => {
-    router.push(
-      paths.library({
-        ...search,
-        // Drop the param when the user picks the default — keeps URLs clean.
-        sort: next === "title" ? undefined : next,
-      })
-    )
-  }
+  // How much of the view has been asked for. Named by the request it was
+  // grown for, so another view starts from the top again.
+  // ponytail: one growing request, which sends the rows on screen again.
+  // Page by offset if a library of tens of thousands makes that slow.
+  const requestKey = JSON.stringify(view.request)
+  const [grown, setGrown] = useState({ requestKey, limit: LIBRARY_WINDOW })
+  const limit =
+    grown.requestKey === requestKey ? grown.limit : LIBRARY_WINDOW
 
-  // Shelf filter takes precedence on the server; library + q + format are
-  // merged as additional filters otherwise. `unshelved` is orthogonal:
-  // it stacks with library/q/format. When `shelf` is also set, the
-  // server lets `shelf` win — the sidebar already clears the conflicting
-  // one client-side, so we don't need to defend against it here.
-  const queryParams = {
-    shelf: activeShelf || undefined,
-    library: activeLibrary || undefined,
-    format: filterFormat ? [filterFormat] : undefined,
-    sort: sortKeyToApi(sortBy),
-    unshelved: isUnshelved || undefined,
-  }
-
-  const books = useApiQuery(booksQuery(queryParams), {
+  const books = useApiQuery(booksQuery({ ...view.request, limit }), {
     // Hold the previous grid while a filter changes rather than blanking
     // the page — the key carries the filter, so this is a different query.
     placeholderData: (prev) => prev,
   })
 
-  const libraries = useApiQuery(librariesQuery)
-  const shelves = useApiQuery(shelvesQuery)
-
   const rows = books.data?.books ?? []
+  const total = books.data?.total ?? 0
 
-  const { shelfTitle, subtitle, shelfIcon } = useMemo(() => {
-    if (isUnshelved) {
-      const n = shelves.data?.unshelvedCount ?? 0
-      return {
-        shelfTitle: "Unshelved",
-        subtitle:
-          n === 0
-            ? "All books are shelved."
-            : `${n} ${n === 1 ? "book" : "books"} waiting to be shelved.`,
-        shelfIcon: undefined,
-      }
-    }
-    if (activeShelf) {
-      const s = shelves.data?.shelves.find((x) => x.slug === activeShelf)
-      if (s) {
-        return {
-          shelfTitle: s.name,
-          subtitle:
-            activeShelf === "reading"
-              ? "Books with a ribbon still in them."
-              : activeShelf === "finished"
-                ? "Shelved, loved, occasionally revisited."
-                : `${s.bookCount} volumes on this shelf.`,
-          shelfIcon: s.icon,
-        }
-      }
-      return { shelfTitle: "Shelf", subtitle: "", shelfIcon: undefined }
-    }
-    if (activeLibrary) {
-      const lib = libraries.data?.find((x) => x.slug === activeLibrary)
-      if (lib) {
-        return {
-          shelfTitle: lib.name,
-          subtitle: `${lib.bookCount} volumes in this library.`,
-          shelfIcon: undefined,
-        }
-      }
-    }
-    return {
-      shelfTitle: "All Books",
-      subtitle: "Your complete collection across every library.",
-      shelfIcon: undefined,
-    }
-  }, [activeShelf, activeLibrary, isUnshelved, shelves.data, libraries.data])
-
-  const setLayout = (next: Layout) => {
-    router.push(paths.library({ ...search, layout: next }))
+  const show = (change: LibrarySearch) => {
+    router.push(paths.library({ ...search, ...change }))
   }
 
   const openBook = (id: string) => router.push(paths.book(id))
@@ -140,7 +70,7 @@ export default function LibraryView() {
       variant={layout === name ? "default" : "ghost"}
       className={layout === name ? "shadow-sm" : ""}
       size="icon-sm"
-      onClick={() => setLayout(name)}
+      onClick={() => show({ layout: name })}
       title={label}
       aria-label={`${label} layout`}
       aria-pressed={layout === name}
@@ -156,16 +86,16 @@ export default function LibraryView() {
     <div className="fade-in">
       <TopBar
         title={
-          shelfIcon ? (
+          view.icon ? (
             <span className="inline-flex items-center gap-2">
-              <ShelfIcon name={shelfIcon} size={22} />
-              <span>{shelfTitle}</span>
+              <ShelfIcon name={view.icon} size={22} />
+              <span>{view.title}</span>
             </span>
           ) : (
-            shelfTitle
+            view.title
           )
         }
-        subtitle={subtitle}
+        subtitle={view.subtitle}
         right={
           <div className="flex items-center gap-1 rounded-md border border-border bg-muted p-1">
             {layoutBtn("shelf", "Shelf")}
@@ -180,11 +110,12 @@ export default function LibraryView() {
         <span className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
           Filter
         </span>
-        {[null, "EPUB", "PDF", "CBZ", "M4B"].map((f) => (
+        {[undefined, ...BOOK_FORMATS].map((f) => (
           <button
             key={f ?? "all"}
-            className={`cursor-pointer rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${filterFormat === f ? "bg-primary text-primary-foreground" : "bg-transparent text-muted-foreground hover:bg-muted"}`}
-            onClick={() => setFilterFormat(f)}
+            aria-pressed={search.format === f}
+            className={`cursor-pointer rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${search.format === f ? "bg-primary text-primary-foreground" : "bg-transparent text-muted-foreground hover:bg-muted"}`}
+            onClick={() => show({ format: f })}
             style={{ border: "none" }}
           >
             {f ?? "All formats"}
@@ -194,7 +125,13 @@ export default function LibraryView() {
         <span className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
           Sort
         </span>
-        <Select value={sortBy} onValueChange={(v) => setSortBy(v as SortKey)}>
+        <Select
+          value={sortBy}
+          onValueChange={(v) =>
+            // Drop the param when the user picks the default — keeps URLs clean.
+            show({ sort: v === "title" ? undefined : (v as SortKey) })
+          }
+        >
           <SelectTrigger size="sm" className="w-auto">
             <SelectValue />
           </SelectTrigger>
@@ -209,7 +146,11 @@ export default function LibraryView() {
           className="mono"
           style={{ fontSize: 11, color: "var(--color-ink-3)", marginLeft: 8 }}
         >
-          {books.isLoading ? "loading…" : `${rows.length} volumes`}
+          {books.isLoading
+            ? "loading…"
+            : rows.length < total
+              ? `${rows.length} of ${total} volumes`
+              : `${total} volumes`}
         </span>
       </div>
 
@@ -224,7 +165,7 @@ export default function LibraryView() {
           ) : books.isLoading ? (
             <LoadingGrid />
           ) : rows.length === 0 ? (
-            <EmptyPanel unshelved={isUnshelved} />
+            <EmptyPanel empty={view.empty} />
           ) : layout === "shelf" ? (
             <ShelfLayout books={rows} onOpen={openBook} />
           ) : layout === "grid" ? (
@@ -233,6 +174,19 @@ export default function LibraryView() {
             <ListLayout books={rows} onOpen={openBook} />
           )}
         </div>
+        {rows.length < total && (
+          <div className="mt-8 flex justify-center">
+            <Button
+              variant="outline"
+              disabled={books.isPlaceholderData}
+              onClick={() =>
+                setGrown({ requestKey, limit: limit + LIBRARY_WINDOW })
+              }
+            >
+              {books.isPlaceholderData ? "Loading…" : "Show more"}
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -422,23 +376,17 @@ function LoadingGrid() {
   )
 }
 
-function EmptyPanel({ unshelved = false }: { unshelved?: boolean }) {
-  if (unshelved) {
-    return (
-      <NotebookEmpty
-        title="Every book has a home."
-        body="Nothing to surface here. Every book in your library is already shelved."
-      />
-    )
-  }
+function EmptyPanel({ empty }: { empty: LibraryView["empty"] }) {
   return (
     <NotebookEmpty
-      title="An empty stack."
+      title={empty.title}
       body={
-        <>
-          Drop an EPUB into <span className="mono">/bookdrop</span> to stage it
-          for review, or create a library in Settings.
-        </>
+        empty.body ?? (
+          <>
+            Drop an EPUB into <span className="mono">/bookdrop</span> to stage
+            it for review, or create a library in Settings.
+          </>
+        )
       }
     />
   )

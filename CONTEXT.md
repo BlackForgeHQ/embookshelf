@@ -129,6 +129,12 @@ A virtual view of books a user has not manually placed on any **regular** shelf.
 
 Shared shelves (see below) do **not** count as curation for the viewer — the test still considers only shelves the viewer owns. A book that sits on admin's shared "Top Picks" but on no shelf of mine is still Unshelved for me.
 
+### Library view
+
+`libraryView(search, shelves, libraries)` in `ui/src/lib/libraryView.ts`; what the library page is showing, worked out from its URL: the request, the title, the subtitle and the words for an empty result. One value, so the page cannot list one set of books under the name of another. All of it lives in the URL (library, shelf, [[Unshelved]], format, sort), and every part narrows the same listing.
+
+On the server the listing is `BookRepo.Search`, whatever narrows it. A shelf is a filter there (`SearchParams.Shelf`): stored membership for a regular or [[Shared shelf]], the rule for a smart one. `ShelfService.Find` decides whether the viewer may see the shelf before it becomes one. The response's `total` is how many books match, not how many were sent.
+
 ### Shared shelf
 
 A regular shelf that an admin has flipped public so every user sees it in their sidebar under a dedicated `SHARED` section. Stored as `shelves.is_public = true`; the same row backs every viewer (one row, many readers — admin's edits propagate). Only admins can publish, and only their own shelves (`user_id = caller.id`). Smart shelves cannot be shared — a CHECK constraint forbids `is_public = true AND is_smart = true`, because smart-shelf rules touch per-user fields (rating, progress) that don't translate cross-user.

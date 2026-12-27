@@ -3,6 +3,7 @@
 package model
 
 import (
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -18,10 +19,28 @@ const clientFormatFile = "../../ui/src/lib/formats.ts"
 // The anchors are matched exactly, so renaming a constant cannot leave
 // this test parsing something else and reporting success.
 const (
+	clientBookAnchor        = "export const BOOK_FORMATS = ["
 	clientNarratableAnchor  = "export const NARRATABLE_FORMATS = ["
 	clientKindleAnchor      = "export const KINDLE_ELIGIBLE_FORMATS = ["
 	clientConvertibleAnchor = "export const CONVERTIBLE_FORMATS = ["
 )
+
+// TestBookFormatsMatchClient — a format the library takes in and the client
+// leaves out is one nobody can filter by or write a shelf rule for.
+func TestBookFormatsMatchClient(t *testing.T) {
+	t.Parallel()
+
+	client := clientFormatList(t, clientBookAnchor)
+	server := map[string]bool{}
+	for _, spec := range FormatSpecs {
+		if len(spec.IngestExts) > 0 {
+			server[spec.Format] = true
+		}
+	}
+	if !maps.Equal(client, server) {
+		t.Errorf("client formats %v, ingested formats %v", client, server)
+	}
+}
 
 // TestNarratableFormatsMatchClient asserts the two declarations are the
 // same set, in both directions.

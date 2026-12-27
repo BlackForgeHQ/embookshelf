@@ -4,6 +4,7 @@ package repo_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/blackforge/embookshelf/internal/model"
@@ -209,73 +210,96 @@ func TestShelfUpdateIcon(t *testing.T) {
 	}
 }
 
-// TestBooksInShelfForUserOnARegularShelf pins the one query that opening
-// a hand-curated shelf runs.
-//
-// It regressed in the Postgres-only migration and stayed broken because
-// nothing exercised it: bookFromPG resolves the progress join with
-// NULLIF($1, ”)::uuid, which makes Postgres infer $1 as text, and the
-// same $1 was then compared against shelves.user_id — a uuid. Every such
-// request failed with `operator does not exist: uuid = text` and a 500,
-// so every regular shelf in the sidebar was unopenable.
-//
-// The smart-shelf path never hit it (it does not compare $1 to a uuid
-// column), which is why smart shelves kept working and made the failure
-// look like a data problem rather than a broken query.
-func TestBooksInShelfForUserOnARegularShelf(t *testing.T) {
+// TestSearchNarrowsByShelf — a shelf is one more filter on the one listing,
+// so everything else about the listing holds on it: the other filters, the
+// sorts, a stable order on ties, the window and the true total. Each kind of
+// shelf used to have its own query, and none of them did all of that.
+func TestSearchNarrowsByShelf(t *testing.T) {
 	d := repotest.New(t)
-	ur := repo.NewUserRepo(d)
-	lr := repo.NewLibraryRepo(d)
-	br := repo.NewBookRepo(d)
-	sr := repo.NewShelfRepo(d)
 	ctx := context.Background()
+	br, sr := repo.NewBookRepo(d), repo.NewShelfRepo(d)
 
-	alice, err := ur.Create(ctx, "shelfreader@example.com", "Alice", "hash", model.RoleUser)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
+	user := func(email string) model.User {
+		u, err := repo.NewUserRepo(d).Create(ctx, email, email, "hash", model.RoleUser)
+		if err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+		return u
 	}
-	lib, err := lr.CreateLibrary(ctx, "Lib", "shelflib", "/tmp/shelflib", nil)
-	if err != nil {
-		t.Fatalf("create library: %v", err)
-	}
-	book, err := br.Create(ctx, model.Book{LibraryID: lib.ID, Title: "Shelved Book", Format: "EPUB"})
-	if err != nil {
-		t.Fatalf("create book: %v", err)
-	}
+	alice, bob := user("alice@example.com"), user("bob@example.com")
 
-	shelf, err := sr.Create(ctx, alice.ID, "Favourites", "accent", "library", nil)
-	if err != nil {
-		t.Fatalf("create shelf: %v", err)
+	add := func(lib model.Library, title, format string) model.Book {
+		b, err := br.Create(ctx, model.Book{LibraryID: lib.ID, Title: title, Author: "Same", Format: format, Rating: 3})
+		if err != nil {
+			t.Fatalf("create book: %v", err)
+		}
+		return b
 	}
-	if err := sr.AddBook(ctx, alice.ID, shelf.Slug, book.ID); err != nil {
-		t.Fatalf("add book: %v", err)
+	library := func(slug string) model.Library {
+		l, err := repo.NewLibraryRepo(d).CreateLibrary(ctx, slug, slug, "/tmp/"+slug, nil)
+		if err != nil {
+			t.Fatalf("create library: %v", err)
+		}
+		return l
 	}
+	home, away := library("home"), library("away")
+	a, b, c := add(home, "Alpha", "EPUB"), add(home, "Beta", "PDF"), add(away, "Gamma", "EPUB")
+	add(home, "Delta", "PDF")
 
-	got, err := sr.BooksInShelfForUser(ctx, alice.ID, shelf.Slug, "")
-	if err != nil {
-		t.Fatalf("BooksInShelfForUser: %v", err)
+	shelf := func(name string, rule *model.ShelfRule, books ...model.Book) model.Shelf {
+		sh, err := sr.Create(ctx, alice.ID, name, "accent", "library", rule)
+		if err != nil {
+			t.Fatalf("create shelf: %v", err)
+		}
+		for _, bk := range books {
+			if err := sr.AddBook(ctx, alice.ID, sh.Slug, bk.ID); err != nil {
+				t.Fatalf("add book: %v", err)
+			}
+		}
+		return sh
 	}
-	if len(got) != 1 {
-		t.Fatalf("got %d books, want 1", len(got))
-	}
-	if got[0].ID != book.ID {
-		t.Errorf("got book %q, want %q", got[0].Title, book.Title)
-	}
+	// Shelved in this order, so by when they were added it is c, b, a.
+	regular := shelf("Regular", nil, a, b, c)
+	smart := shelf("Smart", &model.ShelfRule{Match: model.RuleMatchAny, Predicates: []model.ShelfPredicate{
+		{Field: model.RuleFieldTitle, Op: model.OpEq, Value: "Alpha"},
+		{Field: model.RuleFieldTitle, Op: model.OpEq, Value: "Beta"},
+		{Field: model.RuleFieldTitle, Op: model.OpEq, Value: "Gamma"},
+	}})
+	empty := shelf("Empty rule", &model.ShelfRule{})
 
-	// Another user's identically-slugged shelf must not leak in — the
-	// user_id predicate is what the type mismatch was sitting on.
-	bob, err := ur.Create(ctx, "shelfreader-bob@example.com", "Bob", "hash", model.RoleUser)
-	if err != nil {
-		t.Fatalf("create bob: %v", err)
-	}
-	if _, err := sr.Create(ctx, bob.ID, "Favourites", "accent", "library", nil); err != nil {
-		t.Fatalf("create bob shelf: %v", err)
-	}
-	bobBooks, err := sr.BooksInShelfForUser(ctx, bob.ID, shelf.Slug, "")
-	if err != nil {
-		t.Fatalf("BooksInShelfForUser(bob): %v", err)
-	}
-	if len(bobBooks) != 0 {
-		t.Errorf("bob sees %d books on his empty shelf, want 0", len(bobBooks))
+	for _, tc := range []struct {
+		name    string
+		viewer  string
+		library string
+		p       model.SearchParams
+		want    string
+		total   int
+	}{
+		{"regular, as shelved", alice.ID, "", model.SearchParams{Shelf: &regular}, "Gamma Beta Alpha", 3},
+		{"regular, seen by another user", bob.ID, "", model.SearchParams{Shelf: &regular, Sort: "title"}, "Alpha Beta Gamma", 3},
+		{"smart, newest first", alice.ID, "", model.SearchParams{Shelf: &smart}, "Gamma Beta Alpha", 3},
+		{"smart without a rule", alice.ID, "", model.SearchParams{Shelf: &empty}, "", 0},
+		{"format", alice.ID, "", model.SearchParams{Shelf: &regular, Format: []string{"PDF"}}, "Beta", 1},
+		{"format on a smart shelf", alice.ID, "", model.SearchParams{Shelf: &smart, Format: []string{"PDF"}}, "Beta", 1},
+		{"library", alice.ID, "home", model.SearchParams{Shelf: &regular, Sort: "title"}, "Alpha Beta", 2},
+		{"library on a smart shelf", alice.ID, "away", model.SearchParams{Shelf: &smart}, "Gamma", 1},
+		{"text", alice.ID, "", model.SearchParams{Shelf: &smart, Query: "gamma"}, "Gamma", 1},
+		{"window", alice.ID, "", model.SearchParams{Shelf: &regular, Sort: "title", Limit: 1, Offset: 1}, "Beta", 3},
+		{"window on a smart shelf", alice.ID, "", model.SearchParams{Shelf: &smart, Sort: "title", Limit: 2}, "Alpha Beta", 3},
+		{"shelf wins over unshelved", alice.ID, "", model.SearchParams{Shelf: &regular, Unshelved: true, Sort: "title"}, "Alpha Beta Gamma", 3},
+		{"unshelved", alice.ID, "", model.SearchParams{Unshelved: true}, "Delta", 1},
+	} {
+		books, total, err := br.Search(ctx, tc.viewer, tc.library, tc.p)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		titles := make([]string, 0, len(books))
+		for _, bk := range books {
+			titles = append(titles, bk.Title)
+		}
+		if got := strings.Join(titles, " "); got != tc.want || total != tc.total {
+			t.Errorf("%s: got %q of %d, want %q of %d", tc.name, got, total, tc.want, tc.total)
+		}
 	}
 }

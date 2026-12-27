@@ -65,27 +65,11 @@ func (s *ShelfService) List(ctx context.Context, userID string) ([]model.Shelf, 
 	return shelves, nil
 }
 
-// Books returns the books on a shelf. A `public:<slug>` argument routes
-// to the public lookup (no user_id filter); a bare slug stays scoped to
-// the user's own shelves.
-func (s *ShelfService) Books(ctx context.Context, userID, slug, sort string) ([]model.Book, error) {
-	if bare, isPublic := SplitPublicSlug(slug); isPublic {
-		// Confirm the public shelf actually exists (and isn't a stale
-		// link to an un-published row) so callers get a 404 instead of
-		// an empty list.
-		if _, err := s.repo.GetPublicBySlug(ctx, bare); err != nil {
-			return nil, err
-		}
-		return s.repo.BooksInPublicShelf(ctx, userID, bare, sort)
-	}
-	return s.repo.BooksInShelfForUser(ctx, userID, slug, sort)
-}
-
-// GetMeta resolves a shelf slug (public-prefixed or bare) to its row
-// for the public-shelf detail surfaces. Used where the shelf-books
-// endpoint needs to surface the shelf's display name / owner alongside
-// the books list.
-func (s *ShelfService) GetMeta(ctx context.Context, userID, slug string) (model.Shelf, error) {
+// Find resolves a shelf slug to its row, for a listing to narrow by
+// (model.SearchParams.Shelf). This is where visibility is decided
+// (ADR-0017): `public:<slug>` reaches any shared shelf, a bare slug only
+// the user's own. Neither is an ErrNotFound.
+func (s *ShelfService) Find(ctx context.Context, userID, slug string) (model.Shelf, error) {
 	if bare, isPublic := SplitPublicSlug(slug); isPublic {
 		return s.repo.GetPublicBySlug(ctx, bare)
 	}

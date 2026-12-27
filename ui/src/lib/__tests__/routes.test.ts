@@ -39,22 +39,26 @@ describe("search parsers", () => {
   it("library: keeps known values, drops the rest", () => {
     expect(
       parseLibrarySearch(
-        qs("shelf=to-read&layout=list&sort=author&unshelved=1&library=main")
+        qs("shelf=to-read&layout=list&sort=author&format=PDF&library=main")
       )
     ).toEqual({
       shelf: "to-read",
       library: "main",
       layout: "list",
-      unshelved: "1",
+      unshelved: undefined,
+      format: "PDF",
       sort: "author",
     })
     expect(
-      parseLibrarySearch(qs("layout=wall&sort=random&unshelved=true&shelf="))
+      parseLibrarySearch(
+        qs("layout=wall&sort=random&unshelved=true&shelf=&format=DOC")
+      )
     ).toEqual({
       shelf: undefined,
       library: undefined,
       layout: undefined,
       unshelved: undefined,
+      format: undefined,
       sort: undefined,
     })
   })
@@ -95,7 +99,7 @@ describe("builders", () => {
   })
 
   it("round-trip through the parser they pair with", () => {
-    const search = { shelf: "x", layout: "grid", unshelved: "1" } as const
+    const search = { library: "x", layout: "grid", unshelved: "1" } as const
     const url = new URL(paths.library(search), "http://h")
     expect(parseLibrarySearch(url.searchParams)).toMatchObject(search)
   })

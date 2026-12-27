@@ -167,7 +167,7 @@ Server info: name `embookshelf`, version from the build's version string. `instr
 | `search_library` | `query`, `library?`, `format?`, `limit?` (default 20, ≤50), `offset?` | `total`, a page of books (id, title, author, series, year, format, language, library id, progress); on the first page also the user's shelves and the libraries whose names match | book store `Search` (tsvector, `websearch_to_tsquery` syntax) + `SearchService.Suggest` for shelves/libraries |
 | `list_libraries` | — | id, name, slug, book count | `LibraryService.List` |
 | `list_shelves` | — | slug, name, kind (regular / smart / shared), book count | `ShelfService.List` |
-| `list_shelf_books` | `slug`, `sort?` | books | `ShelfService.Books` |
+| `list_shelf_books` | `slug`, `sort?`, `limit?` (default 20, ≤50), `offset?` | `total`, a page of books | `ShelfService.Find` + book store `Search` |
 | `get_book` | `book_id` | full metadata: title, authors, series, description, ISBN, tags, language, format, pages, reading progress, shelves | book store `GetByID(userID, id)` + `ShelfService.SlugsForBook` + progress |
 | `get_book_text` | `book_id`, `offset?` (default 0), `max_chars?` (default 20 000, max 50 000) | `{status: ok \| pending, message?, text, offset, next_offset \| null}` | `service.BookText.Page`, see §4.3 |
 | `search_book_text` | `book_id`, `query`, `max_results?` (default 20, ≤100) | `{status, total, total_capped?, partial?, matches: [{offset, snippet}]}` | `service.BookText.Search`, see §4.3a |

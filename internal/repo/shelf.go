@@ -84,43 +84,6 @@ func (r *ShelfRepo) GetBySlugForUser(ctx context.Context, userID, slug string) (
 	return r.scanShelf(row)
 }
 
-// BooksInShelfForUser returns the books on a user shelf. If the shelf is
-// smart, the rule is compiled to SQL and joined against books directly;
-// otherwise we hit the shelf_books join table as before.
-//
-// sort accepts the same vocabulary as library search (title|author|recent|
-// year|rating). Empty/unknown falls back to shelf-membership recency
-// (sb.added_at DESC) for regular shelves and book recency for smart shelves.
-func (r *ShelfRepo) BooksInShelfForUser(ctx context.Context, userID, shelfSlug, sort string) ([]model.Book, error) {
-	sh, err := r.GetBySlugForUser(ctx, userID, shelfSlug)
-	if err != nil {
-		return nil, err
-	}
-
-	if sh.IsSmart {
-		return r.booksMatchingRule(ctx, userID, sh.Rule, sort)
-	}
-
-	orderBy := shelfBooksOrderBy(sort)
-	q := `
-		SELECT ` + bookCols + `
-		` + bookFromPG + `
-		JOIN shelf_books sb ON sb.book_id = b.id
-		JOIN shelves     s  ON s.id = sb.shelf_id
-		-- $1 is cast explicitly because bookFromPG already pins it to
-		-- text via NULLIF($1, '')::uuid. Postgres infers one type per
-		-- parameter across the whole statement, so comparing the same
-		-- $1 to a uuid column bare fails with "operator does not exist:
-		-- uuid = text" — which is what made every regular shelf 500.
-		WHERE s.user_id = $1::uuid AND s.slug = $2 AND b.deleted_at IS NULL
-		ORDER BY ` + orderBy
-	rows, err := r.db.SQL.QueryContext(ctx, q, userID, shelfSlug)
-	if err != nil {
-		return nil, err
-	}
-	return collect(rows, nil, scanBook)
-}
-
 // CountForSmartShelf runs the rule as a COUNT(*) so the sidebar can show
 // the live membership size without materializing every matching book.
 func (r *ShelfRepo) CountForSmartShelf(ctx context.Context, userID string, rule *model.ShelfRule) (int, error) {
@@ -142,69 +105,6 @@ func (r *ShelfRepo) CountForSmartShelf(ctx context.Context, userID string, rule 
 		return 0, err
 	}
 	return n, nil
-}
-
-func (r *ShelfRepo) booksMatchingRule(ctx context.Context, userID string, rule *model.ShelfRule, sort string) ([]model.Book, error) {
-	compiled, err := compileRule(rule, 2)
-	if err != nil {
-		return nil, err
-	}
-	args := append([]any{userID}, compiled.args...)
-	query := `
-		SELECT ` + bookCols + `
-		` + bookFromPG + `
-		WHERE b.deleted_at IS NULL
-	`
-	if compiled.where != "" {
-		query += " AND (" + compiled.where + ")"
-	}
-	query += " ORDER BY " + smartShelfOrderBy(sort) + " LIMIT 500"
-
-	rows, err := r.db.SQL.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	return collect(rows, nil, scanBook)
-}
-
-// shelfBooksOrderBy maps the API sort vocabulary to ORDER BY for regular
-// shelves (which can sort by sb.added_at via the join). Default keeps
-// shelf-membership recency so existing callers and "added" UI sort behave
-// as before.
-func shelfBooksOrderBy(sort string) string {
-	switch sort {
-	case "title":
-		return "b.title ASC"
-	case "author":
-		return "b.author ASC, b.title ASC"
-	case "year":
-		return "b.year DESC, b.title ASC"
-	case "rating":
-		return "b.rating DESC, b.title ASC"
-	case "recent":
-		return "sb.added_at DESC"
-	default:
-		return "sb.added_at DESC"
-	}
-}
-
-// smartShelfOrderBy is the same mapping for smart shelves, which have no
-// shelf_books join — "recent" falls back to b.created_at.
-func smartShelfOrderBy(sort string) string {
-	switch sort {
-	case "title":
-		return "b.title ASC"
-	case "author":
-		return "b.author ASC, b.title ASC"
-	case "year":
-		return "b.year DESC, b.title ASC"
-	case "rating":
-		return "b.rating DESC, b.title ASC"
-	case "recent":
-		return "b.created_at DESC"
-	default:
-		return "b.created_at DESC"
-	}
 }
 
 // Create inserts a new shelf. For regular shelves, rule must be nil; for
@@ -443,7 +343,7 @@ func slugify(s string) string {
 
 // -----------------------------------------------------------------------------
 // Rule compiler — turns a validated model.ShelfRule into a SQL WHERE
-// fragment + args. Called by both the members query and the count query.
+// fragment + args. Called by the book listing and by the count query.
 
 type compiledRule struct {
 	where string
@@ -568,26 +468,28 @@ func sqlOp(op model.RuleOp) (string, error) {
 	return "", fmt.Errorf("%w: op %q not a comparison operator", model.ErrInvalidRule, op)
 }
 
-// CountUnshelvedForUser counts the user's books not on any of their
-// regular non-system shelves. Smart shelves are ignored (membership is
-// query-time, not stored), and `reading`/`finished` are excluded — they
-// auto-populate from progress, not curation. Hits idx_shelf_books_book
-// via the NOT EXISTS subquery.
+// unshelvedBy is the Unshelved test over books b: on none of the regular
+// non-system shelves of the user bound to $arg. Smart shelves are ignored
+// (membership is query-time, not stored), and `reading`/`finished` are
+// excluded — they auto-populate from progress, not curation. Hits
+// idx_shelf_books_book.
+func unshelvedBy(arg int) string {
+	return fmt.Sprintf(`NOT EXISTS (
+		SELECT 1 FROM shelf_books sb
+		JOIN shelves s ON s.id = sb.shelf_id
+		WHERE sb.book_id = b.id
+		  AND s.user_id = $%d
+		  AND s.is_smart = false
+		  AND s.slug NOT IN ('reading','finished')
+	)`, arg)
+}
+
+// CountUnshelvedForUser counts the user's books that pass unshelvedBy.
 func (r *ShelfRepo) CountUnshelvedForUser(ctx context.Context, userID string) (int, error) {
-	const q = `
+	q := `
 		SELECT COUNT(*)
 		FROM books b
-		JOIN libraries l ON l.id = b.library_id
-		WHERE b.deleted_at IS NULL
-		  AND NOT EXISTS (
-		    SELECT 1 FROM shelf_books sb
-		    JOIN shelves s ON s.id = sb.shelf_id
-		    WHERE sb.book_id = b.id
-		      AND s.user_id = $1
-		      AND s.is_smart = false
-		      AND s.slug NOT IN ('reading','finished')
-		  )
-	`
+		WHERE b.deleted_at IS NULL AND ` + unshelvedBy(1)
 	var n int
 	if err := r.db.SQL.QueryRowContext(ctx, q, userID).Scan(&n); err != nil {
 		return 0, err
@@ -633,27 +535,6 @@ func (r *ShelfRepo) GetPublicBySlug(ctx context.Context, slug string) (model.She
 	`
 	row := r.db.SQL.QueryRowContext(ctx, q, slug)
 	return r.scanShelf(row)
-}
-
-// BooksInPublicShelf returns the books on a public shelf. The viewer's
-// userID is passed in only because the books-projection joins per-user
-// progress on $1; the WHERE clause itself filters by is_public + slug,
-// not by ownership. Smart shelves can never be public so membership
-// comes straight from shelf_books.
-func (r *ShelfRepo) BooksInPublicShelf(ctx context.Context, viewerUserID, slug, sort string) ([]model.Book, error) {
-	orderBy := shelfBooksOrderBy(sort)
-	q := `
-		SELECT ` + bookCols + `
-		` + bookFromPG + `
-		JOIN shelf_books sb ON sb.book_id = b.id
-		JOIN shelves     s  ON s.id = sb.shelf_id
-		WHERE s.is_public = true AND s.slug = $2 AND b.deleted_at IS NULL
-		ORDER BY ` + orderBy
-	rows, err := r.db.SQL.QueryContext(ctx, q, viewerUserID, slug)
-	if err != nil {
-		return nil, err
-	}
-	return collect(rows, nil, scanBook)
 }
 
 // SetPublic flips a shelf's is_public flag, scoped to the owner. Returns

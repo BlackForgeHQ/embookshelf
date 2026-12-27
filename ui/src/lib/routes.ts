@@ -1,3 +1,6 @@
+import type { BookFormat } from "@/lib/formats"
+import { BOOK_FORMATS } from "@/lib/formats"
+
 // The UI is a Next.js static export embedded in the Go binary, so every
 // URL the app links to is built here: Next's <Link> and router take plain
 // strings, and these builders are what keep those strings well-formed.
@@ -58,17 +61,25 @@ export type LibrarySearch = {
   // `?unshelved=1` is the canonical truthy form. Anything else drops to
   // undefined so the URL stays clean when the filter is off.
   unshelved?: "1"
+  format?: BookFormat
   sort?: LibrarySort
 }
 
+// A shelf wins over Unshelved (ADR-0016). Applied both when a URL is read
+// and when one is built, so nothing that links here has to remember it.
+function shelfWins(search: LibrarySearch): LibrarySearch {
+  return search.shelf ? { ...search, unshelved: undefined } : search
+}
+
 export function parseLibrarySearch(p: URLSearchParams): LibrarySearch {
-  return {
+  return shelfWins({
     shelf: str(p.get("shelf")),
     library: str(p.get("library")),
     layout: oneOf(p.get("layout"), LIBRARY_LAYOUTS),
     unshelved: p.get("unshelved") === "1" ? "1" : undefined,
+    format: oneOf(p.get("format"), BOOK_FORMATS),
     sort: oneOf(p.get("sort"), LIBRARY_SORTS),
-  }
+  })
 }
 
 // ---- /account ---------------------------------------------------------
@@ -150,7 +161,8 @@ const seg = encodeURIComponent
 
 export const paths = {
   home: "/",
-  library: (search?: LibrarySearch) => withSearch("/library", search),
+  library: (search: LibrarySearch = {}) =>
+    withSearch("/library", shelfWins(search)),
   notebook: "/notebook",
   stats: "/stats",
   bookdrop: "/bookdrop",

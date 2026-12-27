@@ -24,6 +24,8 @@ We picked the virtual view because the data justifies it: every alternative pays
 - The default sort for `?unshelved=1` is `b.created_at DESC`, deviating from the library default of `b.title ASC`. Triage view; newest imports are exactly what the user is looking to shelve. Mirrors the smart-shelf members default.
 - Reversibility: switching to a stored row later is a one-migration change (insert per-user rows + flip the handler branch). The wire format (`?unshelved=1`) can stay or be replaced with `?shelf=unshelved` without breaking external consumers — internal-only param.
 
+*Amended (2026-12-27).* The unshelved test and the shelf listing now share one query. `repo.unshelvedBy` is the only copy of the `NOT EXISTS` clause, used by the count and by `BookRepo.Search`, and a shelf of any kind is one more filter on that same search, so library, format, text, sort, limit and total work on a shelf as they do everywhere else. "A shelf wins over Unshelved" is stated once per tier: in `Search`, and in `ui/src/lib/routes.ts`, which drops `unshelved` whenever a URL with a shelf is read or built.
+
 ## Companion artifacts
 
 - `internal/repo/library.go` — `BookSearchParams.Unshelved bool`, append `NOT EXISTS` clause when true.

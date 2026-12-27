@@ -165,6 +165,8 @@ export type BooksQuery = {
   format?: Array<string> // joined with commas on the wire
   sort?: "title" | "author" | "recent" | "year" | "rating"
   unshelved?: boolean
+  /** How many to return; the server's own default is 500. */
+  limit?: number
 }
 
 function buildBooksPath(params: BooksQuery): string {
@@ -177,6 +179,7 @@ function buildBooksPath(params: BooksQuery): string {
   }
   if (params.sort) qs.set("sort", params.sort)
   if (params.unshelved) qs.set("unshelved", "1")
+  if (params.limit) qs.set("limit", String(params.limit))
   const query = qs.toString()
   return query ? `/api/v1/books?${query}` : "/api/v1/books"
 }

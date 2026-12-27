@@ -86,4 +86,22 @@ describe("CommandPalette", () => {
       expect(screen.getByText("Dune")).toBeTruthy()
     })
   })
+
+  // The palette narrows what is on screen, but a shelf cannot narrow
+  // Unshelved: the page used to list the shelf and call it "Unshelved".
+  it("leaves Unshelved behind when a shelf is picked", async () => {
+    window.history.replaceState(null, "", "/library?unshelved=1&format=PDF")
+    searchSuggestMock.mockResolvedValueOnce({
+      books: [],
+      shelves: [{ slug: "picks", name: "Picks", accent: "teal" }],
+      libraries: [],
+    })
+    renderPalette()
+    fireEvent.change(await screen.findByPlaceholderText(/search books, shelves/i), {
+      target: { value: "picks" },
+    })
+    fireEvent.click(await screen.findByText("Picks"))
+    expect(navigateMock.mock.calls[0]?.[0]).toBe("/library?shelf=picks&format=PDF")
+    window.history.replaceState(null, "", "/")
+  })
 })
