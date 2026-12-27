@@ -172,6 +172,10 @@ func Build(ctx context.Context, cfg config.Config, version, commit string) (*App
 // register a route surfaces before the listener opens.
 func (a *App) Engine() *gin.Engine { return a.engine }
 
+// EndStreams hangs up on every browser listening for live updates. main hands
+// it to the HTTP server, which cannot finish its shutdown while one is open.
+func (a *App) EndStreams() { a.w.hub.Close() }
+
 // Start runs every boot-time side effect, in the order the process has
 // always run them: seed the settings rows, apply what they say, bring the
 // queue up, then launch the background loops.

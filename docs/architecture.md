@@ -509,7 +509,9 @@ The [`/events` handler](../internal/handler/events.go) subscribes
 each connected browser to the hub, sends a 25-second heartbeat
 (`: ping`) to defeat idle proxy timeouts, and tears down on client
 disconnect. A client that falls a whole buffer behind is disconnected
-rather than left with a gap it cannot see. The React side
+rather than left with a gap it cannot see. When the server stops, the
+hub hangs up on everybody, or the shutdown would wait out its timeout
+for streams that never end. The React side
 (`useRealtime`) opens a single `EventSource` above every page and
 dispatches each named event into react-query cache invalidations —
 see §5.7.

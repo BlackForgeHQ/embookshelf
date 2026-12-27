@@ -2,7 +2,7 @@ import type { ReactNode } from "react"
 
 import type { Annotation } from "@/api/annotations"
 import type { Locator } from "@/lib/locator"
-import { annotationKind } from "@/api/annotations"
+import { describeAnnotation } from "@/api/annotations"
 import { decodeLocator, locatorLabel } from "@/lib/locator"
 import { Icon } from "@/components/Icon"
 import { Button } from "@/components/ui/button"
@@ -90,7 +90,7 @@ export function NotesPanel({
       )}
 
       {annotations.map((a) => {
-        const kind = annotationKind(a)
+        const { label, quote } = describeAnnotation(a)
         const locator = decodeLocator(a.locator)
         return (
           <div
@@ -109,11 +109,7 @@ export function NotesPanel({
               }}
             >
               <span className="t-micro" style={{ fontSize: 9.5 }}>
-                {kind === "highlight"
-                  ? "Highlight"
-                  : kind === "highlight+note"
-                    ? "Highlight · Note"
-                    : "Note"}
+                {label}
                 {/* A CFI reduces to "EPUB", which says nothing the
                     reader you are already inside doesn't — so only
                     a page carries a label worth showing here. */}
@@ -134,7 +130,7 @@ export function NotesPanel({
                 </Button>
               </div>
             </div>
-            {a.selectedText && (
+            {quote && (
               <p
                 style={{
                   fontSize: 12.5,
@@ -145,7 +141,7 @@ export function NotesPanel({
                   marginBottom: a.note ? 6 : 0,
                 }}
               >
-                {a.selectedText}
+                {quote}
               </p>
             )}
             {a.note && (

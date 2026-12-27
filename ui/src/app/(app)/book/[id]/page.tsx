@@ -6,9 +6,9 @@ import { useQueryClient } from "@tanstack/react-query"
 import type { ApiError } from "@/api/client"
 import type { BookDetail as BookDetailPayload } from "@/api/books"
 import {
-  annotationKind,
   bookAnnotationsQuery,
   createAnnotation,
+  describeAnnotation,
   deleteAnnotation,
 } from "@/api/annotations"
 import { meQuery } from "@/api/auth"
@@ -488,6 +488,9 @@ function NotesPanel({ bookId }: { bookId: string }) {
   // that would not save says so where the note still is.
   const createMut = useApiMutation(createAnnotation, {
     reportErrors: "inline",
+    // Saved, so it can go, unless more was typed in the meantime.
+    onSuccess: (_, { body }) =>
+      setDraft((now) => (now.trim() === body.note ? "" : now)),
   })
   const deleteMut = useApiMutation(deleteAnnotation, {
     reportErrors: "inline",
@@ -512,7 +515,6 @@ function NotesPanel({ bookId }: { bookId: string }) {
           const value = draft.trim()
           if (!value) return
           createMut.mutate({ bookId, body: { note: value } })
-          setDraft("")
         }}
         style={{
           display: "flex",
@@ -557,7 +559,7 @@ function NotesPanel({ bookId }: { bookId: string }) {
         </div>
       )}
       {rows.map((a) => {
-        const kind = annotationKind(a)
+        const { label, quote } = describeAnnotation(a)
         return (
           <div
             key={a.id}
@@ -575,11 +577,7 @@ function NotesPanel({ bookId }: { bookId: string }) {
               }}
             >
               <span className="t-micro">
-                {kind === "highlight"
-                  ? "Highlight"
-                  : kind === "highlight+note"
-                    ? "Highlight · Note"
-                    : "Note"}
+                {label}
                 {a.locator && ` · ${locatorLabel(a.locator)}`}
               </span>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -597,7 +595,7 @@ function NotesPanel({ bookId }: { bookId: string }) {
                 </Button>
               </div>
             </div>
-            {a.selectedText && (
+            {quote && (
               <p
                 style={{
                   fontSize: 14.5,
@@ -608,7 +606,7 @@ function NotesPanel({ bookId }: { bookId: string }) {
                   marginBottom: a.note ? 8 : 0,
                 }}
               >
-                {a.selectedText}
+                {quote}
               </p>
             )}
             {a.note && (

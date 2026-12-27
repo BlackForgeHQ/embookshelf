@@ -336,3 +336,29 @@ func TestCancelDuringPublish(t *testing.T) {
 		}
 	}
 }
+
+// The server is stopping: nobody is left waiting, nor anybody who comes late.
+func TestCloseEndsEverySubscription(t *testing.T) {
+	t.Parallel()
+	h := NewHub()
+	early, cancelEarly := h.Subscribe("alice", 1)
+	h.Close()
+	late, cancelLate := h.Subscribe("bob", 1)
+
+	for name, ch := range map[string]<-chan Event{"early": early, "late": late} {
+		select {
+		case _, ok := <-ch:
+			if ok {
+				t.Errorf("%s: got an event from a closed hub", name)
+			}
+		case <-time.After(time.Second):
+			t.Errorf("%s: still subscribed", name)
+		}
+	}
+	if err := h.Publish(BookDropCleared{}); err != nil {
+		t.Errorf("Publish: %v", err)
+	}
+	cancelEarly()
+	cancelLate()
+	h.Close()
+}
