@@ -26,7 +26,7 @@ Contract: request body = raw file bytes (format detected from content signatures
 
 ### 4. The result is a Markdown rendition: a storage file plus a provenance row
 
-Follows ADR-0025's shape: the markdown is written through `storage.Storage` beside the book, and a DB row records the source `content_hash` and converter version. Hash mismatch means stale — labelled, never silently treated as current, nothing auto-invalidated. Storing the text in Postgres was rejected: a full book is megabytes of text bloating backups for no query benefit, and every AI consumer already reads book bytes through storage.
+Follows ADR-0025's shape: the markdown is written through `storage.Storage` beside the book, and a DB row records the source `content_hash` and converter version. Hash mismatch means stale — labelled, never silently treated as current, nothing auto-invalidated. The app's own metadata edits do not count: the recorded hash moves with the file's (ADR-0025 §2 as amended). Storing the text in Postgres was rejected: a full book is megabytes of text bloating backups for no query benefit, and every AI consumer already reads book bytes through storage.
 
 ### 5. On-demand, loud, via the job queue
 

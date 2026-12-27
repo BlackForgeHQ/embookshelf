@@ -141,6 +141,36 @@ func (r *FileRepo) SetContentHash(ctx context.Context, fileID string, hash []byt
 	return execOne(ctx, r.db.SQL, q, fileID, hash, size, mtime)
 }
 
+// RecordRewrite stamps a file whose bytes this application just rewrote
+// without touching the text: an edit embedded in the book's own metadata.
+//
+// from is the hash of the bytes that were there. Everything made from them
+// was made from this same text, so the provenance recorded on the book's
+// markdown, generated EPUB and narration moves to the new hash in the same
+// statement. Anything made from other bytes keeps its hash, and stays
+// stale.
+func (r *FileRepo) RecordRewrite(
+	ctx context.Context, fileID string, from, to []byte, size int64, mtime time.Time,
+) error {
+	const q = `
+		WITH file AS (
+			SELECT book_id FROM files WHERE id = $1
+		), markdown AS (
+			UPDATE book_markdown_renditions d SET source_content_hash = $3
+			FROM file WHERE d.book_id = file.book_id AND d.source_content_hash = $2
+		), epub AS (
+			UPDATE book_epub_renditions d SET source_content_hash = $3
+			FROM file WHERE d.book_id = file.book_id AND d.source_content_hash = $2
+		), narration AS (
+			UPDATE book_audiobooks d SET source_content_hash = $3
+			FROM file WHERE d.book_id = file.book_id AND d.source_content_hash = $2
+		)
+		UPDATE files SET content_hash = $3, size = $4, mtime = $5
+		WHERE id = $1
+	`
+	return execOne(ctx, r.db.SQL, q, fileID, from, to, size, mtime)
+}
+
 // ListPendingHash returns up to batchSize files whose content_hash is
 // still NULL. Used by the backfill worker to drain the queue.
 func (r *FileRepo) ListPendingHash(ctx context.Context, batchSize int) ([]model.File, error) {

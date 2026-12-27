@@ -469,3 +469,69 @@ func TestFileRepo_MoveTakesTheBookAndItsRenditionAlong(t *testing.T) {
 		t.Errorf("moving a row that is gone: err = %v, want ErrNotFound", err)
 	}
 }
+
+// An edit written into the book's own file changes its hash and none of its
+// text. What was made from the file before the edit was made from this text
+// too, so its provenance moves with the hash. What was made from some other
+// copy keeps saying so.
+func TestRecordRewriteCarriesProvenanceForward(t *testing.T) {
+	d := repotest.New(t)
+	ctx := context.Background()
+	bookID, shapes := renditionShapes(t, d)
+	files, runs := repo.NewFileRepo(d), repo.NewBookAudiobookRepo(d)
+	was, now, other := []byte("was"), []byte("now"), []byte("other")
+
+	book, err := repo.NewBookRepo(d).GetByID(ctx, "", bookID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	f, err := files.Insert(ctx, model.File{
+		LibraryID: book.LibraryID, BookID: bookID, Location: "ca.pdf", Format: "PDF",
+		ContentHash: was, Size: 1, Mtime: time.Now(), LastScanned: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	for _, s := range shapes {
+		if err := s.start(ctx, bookID); err != nil {
+			t.Fatalf("%s start: %v", s.table, err)
+		}
+		if err := s.markReady(ctx, bookID); err != nil {
+			t.Fatalf("%s ready: %v", s.table, err)
+		}
+	}
+	if _, err := runs.Start(ctx, model.Audiobook{BookID: bookID}, nil); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	tables := []string{"book_markdown_renditions", "book_epub_renditions", "book_audiobooks"}
+	for _, tc := range []struct{ madeFrom, want []byte }{{was, now}, {other, other}} {
+		for _, table := range tables {
+			if _, err := d.SQL.ExecContext(ctx, `UPDATE `+table+` SET source_content_hash = $1`, tc.madeFrom); err != nil {
+				t.Fatalf("%s: %v", table, err)
+			}
+		}
+		if err := files.RecordRewrite(ctx, f.ID, was, now, 7, time.Now()); err != nil {
+			t.Fatalf("RecordRewrite: %v", err)
+		}
+		for _, table := range tables {
+			var got []byte
+			if err := d.SQL.QueryRowContext(ctx, `SELECT source_content_hash FROM `+table).Scan(&got); err != nil {
+				t.Fatalf("%s: %v", table, err)
+			}
+			if !bytes.Equal(got, tc.want) {
+				t.Errorf("%s made from %q now says %q, want %q", table, tc.madeFrom, got, tc.want)
+			}
+		}
+	}
+	stamped, err := files.GetByLocation(ctx, book.LibraryID, "ca.pdf")
+	if err != nil {
+		t.Fatalf("GetByLocation: %v", err)
+	}
+	if !bytes.Equal(stamped.ContentHash, now) || stamped.Size != 7 {
+		t.Errorf("file = %q, %d bytes; want the rewritten one", stamped.ContentHash, stamped.Size)
+	}
+	if err := files.RecordRewrite(ctx, "00000000-0000-0000-0000-000000000000", was, now, 7, time.Now()); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("unknown file: %v, want ErrNotFound", err)
+	}
+}

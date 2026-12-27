@@ -59,6 +59,12 @@ comparison, same as the audiobook), converter version. Regenerate deletes
 the old files row and bytes at finalize and overwrites — but with a plain
 button, no type-to-confirm: this costs sidecar CPU, not dollars.
 
+*Amended (2026-12-27).* The title and author are printed inside this EPUB, so
+an edit to them leaves an old name there. That does not make it stale: stale
+answers "is the text from the current book", and an S3 library, whose files
+are never rewritten, has always answered no here. Regenerate picks the new
+name up.
+
 A separate table rather than a `kind` column on `book_markdown_renditions`:
 the two artifacts differ where it matters (`file_id`, files-row lifecycle),
 and a discriminator would tax every query for two genuinely different shapes.
