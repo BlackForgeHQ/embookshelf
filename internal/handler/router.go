@@ -63,9 +63,11 @@ func (h *Handler) Engine() *gin.Engine {
 		// OIDC / SSO — each provider has its own /auth/oidc/:slug
 		// entrypoint (slug ∈ { google | github | generic }). The
 		// callback is shared; the state token carries the slug so the
-		// service knows which provider issued it.
+		// service knows which provider issued it. It reads the session if
+		// there is one: a link started from the account page has to come
+		// back to the user who started it.
 		api.GET("/auth/oidc/config", h.OIDCConfig)
-		api.GET("/auth/oidc/callback", h.OIDCCallback)
+		api.GET("/auth/oidc/callback", auth.OptionalAuth(h.auth), h.OIDCCallback)
 		api.GET("/auth/oidc/:slug", h.OIDCLogin)
 
 		authed := api.Group("")

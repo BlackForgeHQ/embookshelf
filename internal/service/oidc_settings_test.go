@@ -36,16 +36,6 @@ func (f *fakeOIDCRows) SetRows(_ context.Context, rows []repo.SettingRow) error 
 	return nil
 }
 
-type fakeLockoutGuard struct {
-	err     error
-	checked bool
-}
-
-func (g *fakeLockoutGuard) ValidateForceOnlyTransition(_ context.Context, _ bool) error {
-	g.checked = true
-	return g.err
-}
-
 func oidcSubmission() OIDCSubmission {
 	return OIDCSubmission{
 		Google:  repo.OAuthPresetConfig{Enabled: true, ClientID: "gid", ClientSecret: "gsec"},
@@ -54,17 +44,17 @@ func oidcSubmission() OIDCSubmission {
 	}
 }
 
-func newOIDCSettings(t *testing.T) (*OIDCSettingsService, *fakeOIDCRows, *fakeLockoutGuard) {
+func newOIDCSettings(t *testing.T) (*OIDCSettingsService, *fakeOIDCRows) {
 	t.Helper()
-	rows, guard := &fakeOIDCRows{}, &fakeLockoutGuard{}
-	return NewOIDCSettingsService(rows, guard), rows, guard
+	rows := &fakeOIDCRows{}
+	return NewOIDCSettingsService(rows), rows
 }
 
 // A submission is one decision: five rows, one transaction.
 func TestApplyOIDCWritesEveryRowInOneGo(t *testing.T) {
 	t.Parallel()
 
-	svc, rows, _ := newOIDCSettings(t)
+	svc, rows := newOIDCSettings(t)
 
 	if err := svc.Apply(context.Background(), oidcSubmission()); err != nil {
 		t.Fatalf("Apply: %v", err)
@@ -100,7 +90,7 @@ func TestApplyOIDCRefusesEnablingAProviderWithoutCredentials(t *testing.T) {
 		}, "Generic"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc, rows, _ := newOIDCSettings(t)
+			svc, rows := newOIDCSettings(t)
 			sub := oidcSubmission()
 			tc.sub(&sub)
 
@@ -124,7 +114,7 @@ func TestApplyOIDCRefusesEnablingAProviderWithoutCredentials(t *testing.T) {
 func TestApplyOIDCAcceptsADisabledProviderWithNothingFilledIn(t *testing.T) {
 	t.Parallel()
 
-	svc, rows, _ := newOIDCSettings(t)
+	svc, rows := newOIDCSettings(t)
 	sub := oidcSubmission()
 	sub.Google = repo.OAuthPresetConfig{Enabled: false}
 
@@ -136,50 +126,41 @@ func TestApplyOIDCAcceptsADisabledProviderWithNothingFilledIn(t *testing.T) {
 	}
 }
 
-// The lockout guard runs before anything lands. It used to run after
-// four of the five rows had already been written, so an admin blocked
-// from forcing SSO still had their provider changes applied — a
-// configuration nobody asked for.
-func TestApplyOIDCChecksTheLockoutGuardBeforeWriting(t *testing.T) {
+// SSO-only needs a provider somebody can sign in with, and the providers
+// that count are the ones this save leaves behind. Judging the stored ones
+// refused turning a provider and SSO-only on together, and let a save turn
+// the last provider off with SSO-only still on.
+func TestApplyOIDCJudgesForceOnlyByTheProvidersBeingSaved(t *testing.T) {
 	t.Parallel()
 
-	svc, rows, guard := newOIDCSettings(t)
-	guard.err = ErrOIDCForceOnlyBlocked
-	sub := oidcSubmission()
-	sub.ForceOnly = true
+	for _, tc := range []struct {
+		name    string
+		sub     OIDCSubmission
+		refused bool
+	}{
+		{"with a preset provider", OIDCSubmission{
+			GitHub: repo.OAuthPresetConfig{Enabled: true, ClientID: "id", ClientSecret: "sec"},
+		}, false},
+		{"with the generic provider", OIDCSubmission{
+			Generic: repo.GenericOIDCConfig{Enabled: true, ClientID: "id", IssuerURI: "https://idp.test"},
+		}, false},
+		{"with every provider off", OIDCSubmission{
+			Google: repo.OAuthPresetConfig{ClientID: "id", ClientSecret: "sec"},
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, rows := newOIDCSettings(t)
+			tc.sub.ForceOnly = true
 
-	err := svc.Apply(context.Background(), sub)
+			err := svc.Apply(context.Background(), tc.sub)
 
-	if !errors.Is(err, ErrOIDCForceOnlyBlocked) {
-		t.Fatalf("err = %v, want ErrOIDCForceOnlyBlocked", err)
-	}
-	if !guard.checked {
-		t.Error("the lockout guard never ran")
-	}
-	if rows.writes != 0 {
-		t.Error("rows were written despite the guard refusing — a partial configuration landed")
-	}
-}
-
-// A guard failure that is not the lockout refusal is a read failure, and
-// the caller has to be able to tell those apart: one is the admin's
-// mistake, the other is the server's.
-func TestApplyOIDCSurfacesAGuardReadFailure(t *testing.T) {
-	t.Parallel()
-
-	svc, rows, guard := newOIDCSettings(t)
-	guard.err = errors.New("db unavailable")
-
-	err := svc.Apply(context.Background(), oidcSubmission())
-
-	if err == nil {
-		t.Fatal("Apply hid a guard failure")
-	}
-	if errors.Is(err, ErrOIDCForceOnlyBlocked) || errors.Is(err, ErrOIDCIncomplete) {
-		t.Errorf("err = %v, want it distinguishable from the admin's own mistakes", err)
-	}
-	if rows.writes != 0 {
-		t.Error("wrote rows after the guard could not be evaluated")
+			if got := errors.Is(err, ErrOIDCForceOnlyBlocked); got != tc.refused {
+				t.Fatalf("err = %v, want refused = %v", err, tc.refused)
+			}
+			if wrote := rows.writes != 0; wrote == tc.refused {
+				t.Errorf("wrote = %v after refused = %v", wrote, tc.refused)
+			}
+		})
 	}
 }
 

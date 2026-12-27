@@ -49,8 +49,8 @@ func TestIdentityRepo_crud(t *testing.T) {
 
 	// Linking the same provider again with a new subject is
 	// blocked by UNIQUE(user_id, provider).
-	if _, err := ir.Insert(ctx, alice.ID, "google", "https://accounts.google.com", "alice-sub-2", alice.Email); err == nil {
-		t.Fatalf("expected duplicate-provider rejection, got nil")
+	if _, err := ir.Insert(ctx, alice.ID, "google", "https://accounts.google.com", "alice-sub-2", alice.Email); !errors.Is(err, repo.ErrIdentityProviderLinked) {
+		t.Fatalf("expected ErrIdentityProviderLinked, got %v", err)
 	}
 
 	// (issuer, subject) belonging to alice cannot be linked to bob.

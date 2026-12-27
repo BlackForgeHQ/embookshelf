@@ -66,7 +66,7 @@ Umbrella term for any source of `user_identities` rows: the three OIDC providers
 
 The act of attaching an identity to a user. Two ways it happens:
 
-1. **Panel-driven link**: signed-in user clicks Connect Google in the account panel. Initiated under `/api/v1/account/oidc/link/:slug`. Always explicit, always authed.
+1. **Panel-driven link**: signed-in user clicks Connect Google in the account panel. Initiated under `/api/v1/account/oidc/link/:slug`. Always explicit, always authed. It comes back through the public callback route, which reads the session when there is one (`auth.OptionalAuth`) and refuses a link that returns to a different user. Refusals land on `/account?error=…` while somebody is signed in, because `/login` sends a signed-in browser home without showing them.
 2. **Auto-link** (see below): performed by the login callback.
 
 ### Auto-link
@@ -109,7 +109,7 @@ Reshaped from a struct of funcs to an interface at #258, when the surface grew f
 
 ### Force-only mode
 
-Admin toggle `oidc_force_only_mode` that hides the local-password form on the login page when exactly one OIDC provider is enabled. Does not affect API auth or existing local users. Distinct from `forward_auth.hideLocalLogin` — that one hides the form whenever forward-auth is enabled, regardless of OIDC provider count.
+Admin toggle `oidc_force_only_mode` that hides the local-password form on the login page when exactly one OIDC provider is enabled. Does not affect API auth or existing local users. A settings save that would leave it on with no usable provider is refused, judged by the providers in that save and not the stored ones. Distinct from `forward_auth.hideLocalLogin` — that one hides the form whenever forward-auth is enabled, regardless of OIDC provider count.
 
 ### Forward-auth
 

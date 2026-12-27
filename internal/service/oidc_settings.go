@@ -29,16 +29,16 @@ type OIDCSubmission struct {
 	ForceOnly     bool
 }
 
+// anyUsable reports whether the submission leaves a provider somebody can
+// sign in with. Force-only without one would lock everybody out.
+func (s OIDCSubmission) anyUsable() bool {
+	return presetUsable(s.Google) || presetUsable(s.GitHub) || genericUsable(s.Generic)
+}
+
 // oidcRowStore prepares and commits the rows a submission becomes.
 type oidcRowStore interface {
 	PrepareOIDCRows(sub OIDCSubmission) ([]repo.SettingRow, error)
 	SetRows(ctx context.Context, rows []repo.SettingRow) error
-}
-
-// forceOnlyGuard is the Lockout guard: it refuses a force-only
-// transition that would leave nobody able to sign in.
-type forceOnlyGuard interface {
-	ValidateForceOnlyTransition(ctx context.Context, forceOnly bool) error
 }
 
 // OIDCSettingsService applies an OIDC settings submission.
@@ -50,11 +50,10 @@ type forceOnlyGuard interface {
 // applied. None of it was testable without an HTTP caller (#195).
 type OIDCSettingsService struct {
 	store oidcRowStore
-	guard forceOnlyGuard
 }
 
-func NewOIDCSettingsService(store oidcRowStore, guard forceOnlyGuard) *OIDCSettingsService {
-	return &OIDCSettingsService{store: store, guard: guard}
+func NewOIDCSettingsService(store oidcRowStore) *OIDCSettingsService {
+	return &OIDCSettingsService{store: store}
 }
 
 // AppSettingsOIDCRows adapts AppSettingsRepo to what this module needs.
@@ -90,10 +89,8 @@ func (s *OIDCSettingsService) Apply(ctx context.Context, sub OIDCSubmission) err
 	if err := validateProviders(sub); err != nil {
 		return err
 	}
-	if s.guard != nil {
-		if err := s.guard.ValidateForceOnlyTransition(ctx, sub.ForceOnly); err != nil {
-			return err
-		}
+	if sub.ForceOnly && !sub.anyUsable() {
+		return ErrOIDCForceOnlyBlocked
 	}
 	rows, err := s.store.PrepareOIDCRows(sub)
 	if err != nil {

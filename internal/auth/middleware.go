@@ -61,6 +61,23 @@ func RequireAuth(resolver SessionResolver) gin.HandlerFunc {
 	}
 }
 
+// OptionalAuth attaches the session's user when there is one and lets the
+// request through either way. For a public route that answers differently
+// to a signed-in browser — the OIDC callback, which finishes both a login
+// and a link started from the account page.
+func OptionalAuth(resolver SessionResolver) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if UserFromContext(c.Request.Context()) == nil {
+			if cookie, err := c.Cookie(SessionCookieName); err == nil && cookie != "" {
+				if u, err := resolver.UserBySession(c.Request.Context(), cookie); err == nil {
+					c.Request = c.Request.WithContext(WithUser(c.Request.Context(), &u))
+				}
+			}
+		}
+		c.Next()
+	}
+}
+
 // RequireRole gates a subroute on a role. Callers should always chain after
 // RequireAuth — an unauthenticated request hits 403 here otherwise.
 func RequireRole(roles ...model.Role) gin.HandlerFunc {
