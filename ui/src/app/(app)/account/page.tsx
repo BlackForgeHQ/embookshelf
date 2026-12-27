@@ -5,7 +5,6 @@ import { AccountPanel } from "@/components/account/AccountPanel"
 import { DevicesPanel } from "@/components/account/DevicesPanel"
 import { McpAccessPanel } from "@/components/account/McpAccessPanel"
 import { MyShelvesPanel } from "@/components/account/MyShelvesPanel"
-import { ReadingPreferencesPanel } from "@/components/account/ReadingPreferencesPanel"
 import type { SettingsSection } from "@/components/SettingsShared"
 import { SettingsShell } from "@/components/SettingsShared"
 import { TopBar } from "@/components/TopBar"
@@ -19,11 +18,6 @@ import { useAppRouter } from "@/lib/navigation"
 const SECTIONS: ReadonlyArray<SettingsSection<AccountSection>> = [
   { key: "account", label: "Account", render: () => <AccountPanel /> },
   { key: "shelves", label: "My shelves", render: () => <MyShelvesPanel /> },
-  {
-    key: "reading",
-    label: "Reading preferences",
-    render: () => <ReadingPreferencesPanel />,
-  },
   { key: "devices", label: "Device sync", render: () => <DevicesPanel /> },
   { key: "mcp", label: "MCP access", render: () => <McpAccessPanel /> },
 ]

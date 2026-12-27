@@ -86,7 +86,6 @@ export function parseLibrarySearch(p: URLSearchParams): LibrarySearch {
 
 export const ACCOUNT_SECTIONS = [
   "account",
-  "reading",
   "devices",
   "shelves",
   "mcp",
