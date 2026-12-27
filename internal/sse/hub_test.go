@@ -280,3 +280,59 @@ func TestClientUnionHasNoUnknownEvents(t *testing.T) {
 		}
 	}
 }
+
+// A client that cannot keep up used to miss events without knowing. Cut off,
+// it reconnects and reloads.
+func TestASubscriberThatFallsBehindIsCutOff(t *testing.T) {
+	t.Parallel()
+	h := NewHub()
+	slow, cancelSlow := h.Subscribe("alice", 1)
+	quick, cancelQuick := h.Subscribe("alice", 4)
+	defer cancelQuick()
+
+	for range 2 {
+		if err := h.Publish(BookDropCleared{}); err != nil {
+			t.Fatalf("Publish: %v", err)
+		}
+	}
+
+	if _, ok := recv(t, slow); !ok {
+		t.Error("the event it had room for is gone")
+	}
+	select {
+	case _, ok := <-slow:
+		if ok {
+			t.Error("got a second event out of a buffer of one")
+		}
+	case <-time.After(time.Second):
+		t.Error("still connected, one event short")
+	}
+	cancelSlow() // the handler's own, on its way out
+	for range 2 {
+		if _, ok := recv(t, quick); !ok {
+			t.Error("the other tab missed an event")
+		}
+	}
+}
+
+// Clients come and go while events go out. Run with -race.
+func TestCancelDuringPublish(t *testing.T) {
+	t.Parallel()
+	h := NewHub()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 2000 {
+			_, cancel := h.Subscribe("alice", 1)
+			cancel()
+		}
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+			_ = h.Publish(BookDropCleared{})
+		}
+	}
+}

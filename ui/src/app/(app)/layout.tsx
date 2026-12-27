@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react"
 import type { ReactNode } from "react"
 
-import { useRealtime } from "@/api/realtime"
 import { instanceSummaryQuery } from "@/api/settings"
 import { useApiQuery } from "@/api/query"
 import { CommandPalette } from "@/components/CommandPalette"
@@ -30,11 +29,6 @@ export default function AuthedLayout({ children }: { children: ReactNode }) {
 }
 
 function AppLayout({ children }: { children: ReactNode }) {
-  // Only runs inside the authed shell — <SignedIn> redirects a signed-out
-  // visitor before this mounts, so the EventSource never fires without a
-  // valid session cookie.
-  useRealtime()
-
   const [paletteOpen, setPaletteOpen] = useState(false)
 
   useEffect(() => {

@@ -3,11 +3,13 @@ import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import type { QueryKey } from "@tanstack/react-query"
 
+import { meQuery, meQueryKey } from "./auth"
 import { bookdropQueryKey } from "./bookdrop"
 import { shelvesQueryKey } from "./books"
 import type { ShelvesPayload } from "./books"
 import { collectionChanged, narrationChanged, shelvesChanged } from "./facts"
 import { bookGuideQueryKey } from "./guides"
+import { useApiQuery } from "./query"
 import { settingsUsersQueryKey } from "./settings"
 import { paths } from "@/lib/routes"
 import { useAppRouter } from "@/lib/navigation"
@@ -61,12 +63,24 @@ function parseSharedShelfPayload(raw: string): SharedShelfPayload | null {
   return null
 }
 
-// useRealtime opens a single EventSource to the server's SSE stream and
+// How long to wait before opening the stream anew once the browser has given
+// up on it.
+const REOPEN_MS = 5000
+
+// useRealtime keeps a single EventSource to the server's SSE stream open for
+// as long as somebody is signed in, whatever page they are on, and
 // invalidates the right react-query caches when background state changes.
-// The native EventSource handles reconnection on its own (exponential
-// backoff, 3 s default); we only wire up teardown on unmount.
+//
+// The browser reconnects a dropped stream by itself, but gives up for good on
+// one that is answered with anything but a stream: a proxy's 502 while the
+// server restarts, or a 401. Such a stream is opened again here.
+//
+// Nothing that happened while it was down is sent again, so each time it
+// comes back everything on screen reloads, and the rest is marked.
 export function useRealtime() {
   const queryClient = useQueryClient()
+  // Only watched. <SignedIn> and the login page are the ones that ask.
+  const userId = useApiQuery(meQuery, { enabled: false }).data?.id
   // The router instance, not a slice of its state. Only the
   // shared-shelf handler below needs the location, and it needs it at
   // event time — so it reads `window.location` at the moment the event
@@ -76,10 +90,11 @@ export function useRealtime() {
   // reopening it on each one, costing a reconnect round-trip and
   // defeating the single-connection-per-session property in
   // ARCHITECTURE.md §5.7. `router` keeps one identity for the life of the
-  // app, so the effect runs exactly once.
+  // app, so the effect runs once for each person who signs in.
   const router = useAppRouter()
 
   useEffect(() => {
+    if (!userId) return
     const reload = (reads: ReadonlyArray<QueryKey>) => {
       for (const queryKey of reads)
         void queryClient.invalidateQueries({ queryKey })
@@ -161,33 +176,44 @@ export function useRealtime() {
       },
     }
 
-    const es = new EventSource("/events", { withCredentials: true })
+    let es: EventSource
+    let retry: number | undefined
+    let missed = false
 
-    // The MessageEvent.data field carries the raw JSON payload; some
-    // events (bookdrop, users) ignore it, others (shelf.public.*)
-    // parse it for the affected slug.
-    const subscriptions: Array<[RealtimeEvent, (e: MessageEvent) => void]> = []
-    for (const name of Object.keys(handlers) as Array<RealtimeEvent>) {
-      const listener = (e: MessageEvent) =>
-        handlers[name](typeof e.data === "string" ? e.data : "")
-      es.addEventListener(name, listener as EventListener)
-      subscriptions.push([name, listener])
-    }
+    const connect = () => {
+      es = new EventSource("/events", { withCredentials: true })
 
-    // onerror fires on transient disconnects; the browser reconnects
-    // automatically so we don't need to rebuild the source. Log-only.
-    es.onerror = () => {
-      // Mildly noisy during dev reconnects — keep at debug level.
-      if (process.env.NODE_ENV !== "production") {
-        console.debug("[realtime] EventSource error — browser will retry")
+      // The MessageEvent.data field carries the raw JSON payload; some
+      // events (bookdrop, users) ignore it, others (shelf.public.*)
+      // parse it for the affected slug.
+      for (const name of Object.keys(handlers) as Array<RealtimeEvent>) {
+        es.addEventListener(name, (e: MessageEvent) =>
+          handlers[name](typeof e.data === "string" ? e.data : "")
+        )
+      }
+
+      es.onopen = () => {
+        if (missed) void queryClient.invalidateQueries()
+        missed = false
+      }
+
+      es.onerror = () => {
+        missed = true
+        if (es.readyState !== EventSource.CLOSED) return
+        window.clearTimeout(retry)
+        retry = window.setTimeout(() => {
+          // It does not say why. If the session is over, this finds out, and
+          // signing out closes the stream.
+          void queryClient.invalidateQueries({ queryKey: meQueryKey })
+          connect()
+        }, REOPEN_MS)
       }
     }
+    connect()
 
     return () => {
-      for (const [name, listener] of subscriptions) {
-        es.removeEventListener(name, listener as EventListener)
-      }
+      window.clearTimeout(retry)
       es.close()
     }
-  }, [queryClient, router])
+  }, [queryClient, router, userId])
 }

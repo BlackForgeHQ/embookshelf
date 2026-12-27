@@ -45,7 +45,22 @@ const turnTo = async (page: number) => {
   await act(() => new Promise((r) => setTimeout(r, 20)))
 }
 
+/** The live updates. Open on every page behind the gate, the reader too. */
+const stream = { opened: 0, open: 0 }
+class FakeEventSource {
+  constructor() {
+    stream.opened++
+    stream.open++
+  }
+  addEventListener() {}
+  close() {
+    stream.open--
+  }
+}
+
 beforeEach(() => {
+  stream.opened = stream.open = 0
+  vi.stubGlobal("EventSource", FakeEventSource)
   user = { id: "u1" }
   down = false
   sent = []
@@ -73,9 +88,11 @@ describe("a session that ends under an open book", () => {
     await screen.findByText("the book")
     await turnTo(5)
     expect(sent).toHaveLength(1)
+    expect(stream).toEqual({ opened: 1, open: 1 })
 
     user = null
     await turnTo(9)
+    expect(stream.open).toBe(0)
     expect(screen.queryByText("the book")).toBeNull()
     expect(router.replace.mock.calls[0]?.[0]).toBe("/login?next=%2Fread%2Fb1")
     expect(sent).toHaveLength(1)

@@ -6,6 +6,7 @@ import type { ReactNode } from "react"
 
 import { meQueryKey } from "@/api/auth"
 import { onSignedOut } from "@/api/client"
+import { useRealtime } from "@/api/realtime"
 import { Toaster } from "@/components/ui/sonner"
 import { setupTelemetry } from "@/telemetry"
 
@@ -32,8 +33,16 @@ export function Providers({ children }: { children: ReactNode }) {
   )
   return (
     <QueryClientProvider client={queryClient}>
+      <Realtime />
       {children}
       <Toaster position="bottom-right" />
     </QueryClientProvider>
   )
+}
+
+// Up here and not in a layout: the reader has a layout of its own, and
+// opening a book is no reason to stop hearing from the server.
+function Realtime() {
+  useRealtime()
+  return null
 }

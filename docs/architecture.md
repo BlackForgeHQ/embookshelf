@@ -508,9 +508,11 @@ The **SSE hub** (`internal/sse/`) broadcasts per-item updates.
 The [`/events` handler](../internal/handler/events.go) subscribes
 each connected browser to the hub, sends a 25-second heartbeat
 (`: ping`) to defeat idle proxy timeouts, and tears down on client
-disconnect. The React side (`useRealtime`) opens a single
-`EventSource` inside the authed layout and dispatches each named
-event into react-query cache invalidations — see §5.7.
+disconnect. A client that falls a whole buffer behind is disconnected
+rather than left with a gap it cannot see. The React side
+(`useRealtime`) opens a single `EventSource` above every page and
+dispatches each named event into react-query cache invalidations —
+see §5.7.
 
 Job progress lives on the domain row itself
 (`bookdrop_items.state` / `progress` / `error_msg`); a generic
@@ -986,9 +988,10 @@ server drops it if the book has moved on since.
 
 ### 5.7 Realtime (SSE)
 
-[`useRealtime`](../ui/src/api/realtime.ts) is mounted once inside the
-authed layout (`_app.tsx`). It opens a single
-`EventSource('/events', { withCredentials: true })` per session — the
+[`useRealtime`](../ui/src/api/realtime.ts) is mounted once, in
+`app/providers.tsx`, above the app shell and the reader both. While
+somebody is signed in it holds a single
+`EventSource('/events', { withCredentials: true })` — the
 browser reuses the same cookie that the JSON API calls carry, so no
 separate handshake is needed.
 
@@ -999,19 +1002,20 @@ what happened — books came or went, a shelf changed, a narration landed —
 and [`api/facts.ts`](../ui/src/api/facts.ts) says which reads show it, the
 same as for a mutation.
 
-The native `EventSource` handles reconnection + exponential backoff
-automatically; the hook only wires teardown (`removeEventListener` +
-`es.close()`) on unmount. A future slice could add a connection-status
-indicator for cases where the reverse proxy severs the stream with no
-retry budget left.
+The native `EventSource` reconnects a dropped stream by itself, but
+gives up for good on an answer that is not a stream: a proxy's 502
+while the server restarts, or a 401. The hook then opens a new one
+every five seconds and re-asks `/me`, which ends it if the session is
+over. The server keeps no history to replay, so every time the stream
+comes back all queries are invalidated: what is on screen reloads, the
+rest when it is next shown.
 
 One connection per session means the subscribing effect must run once,
 so nothing that changes during a session may enter its dependency
 array. The two shared-shelf handlers do need the current route — they
 redirect a viewer sitting on a shelf that was just un-published — and
-they read it at *event* time from `useRouter().state.location`, a live
-getter on a router instance whose identity never changes. Subscribing
-to the location with `useRouterState` instead would put a
+they read it at *event* time from `window.location`. Subscribing
+to the location with `usePathname` instead would put a
 navigation-scoped value in the deps and reopen the stream on every
 route change.
 
