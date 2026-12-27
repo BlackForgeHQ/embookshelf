@@ -32,11 +32,9 @@ type LibraryScanDeps struct {
 // order, and the promise that it never creates a row — is
 // scan.Reconcile's, where it can be tested without a database.
 //
-// What is decided here and not there is which walk failures abort the
-// scan (see walkLibrary): an unconfigured local library is a state to
-// report, not a job to retry, and it must never fall through to a
-// reconcile with an empty listing, which would flag every row in the
-// library missing.
+// What is decided here is which failures are worth a retry. An
+// unconfigured local library and one that lists nothing, as an unmounted
+// drive does, are states to report; nothing was written in either case.
 //
 // Per-file errors are logged and skipped. Returning an error asks the
 // caller to retry the whole scan.
@@ -62,7 +60,7 @@ func LibraryScan(ctx context.Context, args jobs.LibraryScanArgs, deps LibrarySca
 	// then it has acted.
 	rep, err := scan.Reconcile(ctx, scan.ReconcileInput{
 		LibraryID: lib.ID,
-		Walk:      walkLibrary(handle),
+		Walk:      handle.Walk,
 		Store:     handle.Storage,
 		Files:     deps.Files,
 	})
@@ -74,6 +72,10 @@ func LibraryScan(ctx context.Context, args jobs.LibraryScanArgs, deps LibrarySca
 		// falling through with nothing walked would flag every row in
 		// the Library missing.
 		slog.Warn("library scan: local library has no root configured, skipping",
+			"library_id", lib.ID)
+		return nil
+	case errors.Is(err, scan.ErrNothingListed):
+		slog.Warn("library scan: the library is empty but has files on record; is its drive mounted?",
 			"library_id", lib.ID)
 		return nil
 	case err != nil:
@@ -90,33 +92,4 @@ func LibraryScan(ctx context.Context, args jobs.LibraryScanArgs, deps LibrarySca
 		"missing", rep.Missing,
 	)
 	return nil
-}
-
-// walkLibrary is the listing the reconcile runs, once it has snapshotted
-// the files table.
-//
-// The handle walks. Where the walk starts and whether its results need
-// relativizing are questions about the Library's Backend, and they are
-// answered once, there — this worker used to answer them itself and got
-// it wrong for every S3 Library (#203). What comes back is
-// library-relative, the same shape the files rows are stored in, so the
-// reconcile is comparing like with like.
-//
-// Which walk failures abort the scan is decided here, because it is the
-// only place that can tell them apart: an unconfigured local Library is
-// a state to report and must abort, while a walk that failed partway
-// still collected something worth reconciling — and a scan that treats
-// either as an empty library flags every row in it missing.
-func walkLibrary(handle *service.LibraryHandle) func(context.Context) ([]scan.WalkEntry, error) {
-	return func(ctx context.Context) ([]scan.WalkEntry, error) {
-		walked, err := handle.Walk(ctx)
-		switch {
-		case errors.Is(err, service.ErrNoWalkRoot):
-			return nil, err
-		case err != nil && !errors.Is(err, context.Canceled):
-			slog.Warn("library scan: walk error",
-				"library_id", handle.Library.ID, "err", err)
-		}
-		return walked, nil
-	}
 }

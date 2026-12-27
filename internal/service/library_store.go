@@ -652,10 +652,10 @@ var ErrNoWalkRoot = errors.New("library has no local root to walk")
 // promise it for every spelling of the root.
 //
 // The listing is materialised: its one consumer diffs it against the
-// whole files table, so streaming buys nothing. A walk that fails
-// partway returns what it collected *and* the error — a caller that
-// treats a half-finished listing as the truth marks the rest of the
-// library missing, so it needs to see both.
+// whole files table, so streaming buys nothing. A walk that could not read
+// some folders returns the rest and a *scan.PartialWalk naming them; any
+// other error means the listing broke off and says nothing about what it
+// did not reach.
 //
 // The iteration is here rather than behind a helper in the scan package
 // because there was never a second caller to justify one: what scan
@@ -684,6 +684,18 @@ func (h *LibraryHandle) Walk(ctx context.Context) ([]scan.WalkEntry, error) {
 		obj, err := it.Next(ctx)
 		if errors.Is(err, io.EOF) {
 			return walked, nil
+		}
+		var unread *storage.UnreadError
+		if errors.As(err, &unread) {
+			partial := &scan.PartialWalk{Err: unread}
+			for _, key := range unread.Keys {
+				place := scan.WalkEntry{Key: key}
+				if key != base {
+					place.Location = trimWalkBase(key, base)
+				}
+				partial.Unread = append(partial.Unread, place)
+			}
+			return walked, partial
 		}
 		if err != nil {
 			return walked, err
@@ -718,6 +730,22 @@ func (h *LibraryHandle) Open(ctx context.Context, location string) (storage.Sour
 		return nil, errNoStorage
 	}
 	return h.Storage.Open(ctx, h.StorageKey(location))
+}
+
+// Exists reports whether there is a file at a library-relative location.
+// An error is a question that got no answer, never a no.
+func (h *LibraryHandle) Exists(ctx context.Context, location string) (bool, error) {
+	if h.Storage == nil {
+		return false, errNoStorage
+	}
+	if _, ok := h.keys().root(); !ok {
+		return false, ErrNoWalkRoot
+	}
+	_, err := h.Storage.Head(ctx, h.StorageKey(location))
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // ErrNoPlaceRoot says a local library has no root configured, so there

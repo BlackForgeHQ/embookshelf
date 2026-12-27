@@ -10,14 +10,28 @@ import (
 	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/repo"
 	"github.com/blackforge/embookshelf/internal/repo/repotest"
+	"github.com/blackforge/embookshelf/internal/service"
+	"github.com/blackforge/embookshelf/internal/storage"
+	"github.com/blackforge/embookshelf/internal/storage/local"
 	"github.com/blackforge/embookshelf/internal/task"
 )
 
-// newPurgeTestRepo creates a FileRepo wired to a fresh SQLite DB (migrated).
-func newPurgeTestRepo(t *testing.T) (*repo.FileRepo, *repo.LibraryRepo) {
+// newPurgeTestRepo creates the purge's deps over a fresh database and the
+// real local filesystem.
+func newPurgeTestRepo(t *testing.T) (task.MissingPurgeDeps, *repo.LibraryRepo) {
 	t.Helper()
 	d := repotest.New(t)
-	return repo.NewFileRepo(d), repo.NewLibraryRepo(d)
+	fs, err := local.New("/")
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+	files, libs := repo.NewFileRepo(d), repo.NewLibraryRepo(d)
+	return task.MissingPurgeDeps{
+		Files: files,
+		LibStore: service.NewLibraryStore(service.LibraryStoreDeps{
+			Libs: libs, Files: files, Resolver: storage.ConstantResolver{S: fs},
+		}),
+	}, libs
 }
 
 // insertMissingFile inserts a file row with missing_since set to `when`.
@@ -44,7 +58,7 @@ func insertMissingFile(t *testing.T, fr *repo.FileRepo, libID string, when time.
 
 // TestRunMissingPurge_nilFiles ensures nil FileRepo returns (0, nil).
 func TestRunMissingPurge_nilFiles(t *testing.T) {
-	n, err := task.RunMissingPurge(context.Background(), nil)
+	n, err := task.RunMissingPurge(context.Background(), task.MissingPurgeDeps{})
 	if err != nil {
 		t.Fatalf("nil files: got err %v, want nil", err)
 	}
@@ -55,9 +69,10 @@ func TestRunMissingPurge_nilFiles(t *testing.T) {
 
 // TestRunMissingPurge_noMissingRows returns (0, nil) when no rows are missing.
 func TestRunMissingPurge_noMissingRows(t *testing.T) {
-	fr, lr := newPurgeTestRepo(t)
+	deps, lr := newPurgeTestRepo(t)
+	fr := deps.Files
 	ctx := context.Background()
-	lib, err := lr.CreateLibrary(ctx, "Purge Test", "purge-test", "/tmp/purge", nil)
+	lib, err := lr.CreateLibrary(ctx, "Purge Test", "purge-test", t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("CreateLibrary: %v", err)
 	}
@@ -76,7 +91,7 @@ func TestRunMissingPurge_noMissingRows(t *testing.T) {
 		t.Fatalf("Insert: %v", err)
 	}
 
-	n, err := task.RunMissingPurge(ctx, fr)
+	n, err := task.RunMissingPurge(ctx, deps)
 	if err != nil {
 		t.Fatalf("got err %v, want nil", err)
 	}
@@ -87,9 +102,10 @@ func TestRunMissingPurge_noMissingRows(t *testing.T) {
 
 // TestRunMissingPurge_withinTTL verifies a row missing < 24h is not deleted.
 func TestRunMissingPurge_withinTTL(t *testing.T) {
-	fr, lr := newPurgeTestRepo(t)
+	deps, lr := newPurgeTestRepo(t)
+	fr := deps.Files
 	ctx := context.Background()
-	lib, err := lr.CreateLibrary(ctx, "Purge Test TTL", "purge-ttl", "/tmp/purge-ttl", nil)
+	lib, err := lr.CreateLibrary(ctx, "Purge Test TTL", "purge-ttl", t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("CreateLibrary: %v", err)
 	}
@@ -97,7 +113,7 @@ func TestRunMissingPurge_withinTTL(t *testing.T) {
 	// Mark missing 1 hour ago — well within the 24h TTL.
 	insertMissingFile(t, fr, lib.ID, time.Now().Add(-1*time.Hour))
 
-	n, err := task.RunMissingPurge(ctx, fr)
+	n, err := task.RunMissingPurge(ctx, deps)
 	if err != nil {
 		t.Fatalf("got err %v, want nil", err)
 	}
@@ -117,9 +133,10 @@ func TestRunMissingPurge_withinTTL(t *testing.T) {
 
 // TestRunMissingPurge_beyondTTL verifies a row missing > 24h is deleted.
 func TestRunMissingPurge_beyondTTL(t *testing.T) {
-	fr, lr := newPurgeTestRepo(t)
+	deps, lr := newPurgeTestRepo(t)
+	fr := deps.Files
 	ctx := context.Background()
-	lib, err := lr.CreateLibrary(ctx, "Purge Test Old", "purge-old", "/tmp/purge-old", nil)
+	lib, err := lr.CreateLibrary(ctx, "Purge Test Old", "purge-old", t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("CreateLibrary: %v", err)
 	}
@@ -127,7 +144,7 @@ func TestRunMissingPurge_beyondTTL(t *testing.T) {
 	// Mark missing 25 hours ago — past the 24h TTL.
 	insertMissingFile(t, fr, lib.ID, time.Now().Add(-25*time.Hour))
 
-	n, err := task.RunMissingPurge(ctx, fr)
+	n, err := task.RunMissingPurge(ctx, deps)
 	if err != nil {
 		t.Fatalf("got err %v, want nil", err)
 	}
@@ -148,9 +165,10 @@ func TestRunMissingPurge_beyondTTL(t *testing.T) {
 // TestRunMissingPurge_mixed verifies only rows past TTL are deleted while
 // rows within TTL are preserved.
 func TestRunMissingPurge_mixed(t *testing.T) {
-	fr, lr := newPurgeTestRepo(t)
+	deps, lr := newPurgeTestRepo(t)
+	fr := deps.Files
 	ctx := context.Background()
-	lib, err := lr.CreateLibrary(ctx, "Purge Test Mix", "purge-mix", "/tmp/purge-mix", nil)
+	lib, err := lr.CreateLibrary(ctx, "Purge Test Mix", "purge-mix", t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("CreateLibrary: %v", err)
 	}
@@ -159,7 +177,7 @@ func TestRunMissingPurge_mixed(t *testing.T) {
 	insertMissingFile(t, fr, lib.ID, time.Now().Add(-1*time.Hour))  // keep
 	insertMissingFile(t, fr, lib.ID, time.Now().Add(-25*time.Hour)) // delete
 
-	n, err := task.RunMissingPurge(ctx, fr)
+	n, err := task.RunMissingPurge(ctx, deps)
 	if err != nil {
 		t.Fatalf("got err %v, want nil", err)
 	}
@@ -176,6 +194,41 @@ func TestRunMissingPurge_mixed(t *testing.T) {
 	}
 }
 
+// The flag is a day old by the time the purge acts on it. A file that is
+// back keeps its row, and so does one that cannot be looked for.
+func TestRunMissingPurgeLooksForTheFileAgain(t *testing.T) {
+	deps, lr := newPurgeTestRepo(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	lib, err := lr.CreateLibrary(ctx, "Back", "back", root, nil)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	rootless, err := lr.CreateLibrary(ctx, "Rootless", "rootless", "", nil)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	expired := time.Now().Add(-25 * time.Hour)
+	back := insertMissingFile(t, deps.Files, lib.ID, expired)
+	writeBook(t, root, back.Location, "bytes")
+	insertMissingFile(t, deps.Files, rootless.ID, expired)
+
+	n, err := task.RunMissingPurge(ctx, deps)
+	if err != nil || n != 0 {
+		t.Fatalf("RunMissingPurge = %d, %v, want 0, nil", n, err)
+	}
+	got, err := deps.Files.GetByLocation(ctx, lib.ID, back.Location)
+	if err != nil {
+		t.Fatalf("the row of a file that is on disk was purged: %v", err)
+	}
+	if got.MissingSince != nil {
+		t.Error("a file that is on disk is still flagged missing")
+	}
+	if rows, err := deps.Files.ListByLibrary(ctx, rootless.ID); err != nil || len(rows) != 1 {
+		t.Errorf("rows of a library nobody could look in = %d, %v, want 1", len(rows), err)
+	}
+}
+
 // TestLoopMissingPurge_nilFiles returns immediately when files is nil.
 func TestLoopMissingPurge_nilFiles(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -183,7 +236,7 @@ func TestLoopMissingPurge_nilFiles(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		task.LoopMissingPurge(ctx, nil, 50*time.Millisecond)
+		task.LoopMissingPurge(ctx, task.MissingPurgeDeps{}, 50*time.Millisecond)
 		close(done)
 	}()
 
@@ -198,9 +251,10 @@ func TestLoopMissingPurge_nilFiles(t *testing.T) {
 // TestLoopMissingPurge_cancellation verifies the loop exits cleanly when
 // ctx is cancelled, without leaking goroutines.
 func TestLoopMissingPurge_cancellation(t *testing.T) {
-	fr, lr := newPurgeTestRepo(t)
+	deps, lr := newPurgeTestRepo(t)
+	fr := deps.Files
 	ctx := context.Background()
-	lib, err := lr.CreateLibrary(ctx, "Loop Test", "loop-test", "/tmp/loop-test", nil)
+	lib, err := lr.CreateLibrary(ctx, "Loop Test", "loop-test", t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("CreateLibrary: %v", err)
 	}
@@ -212,7 +266,7 @@ func TestLoopMissingPurge_cancellation(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		task.LoopMissingPurge(loopCtx, fr, 50*time.Millisecond)
+		task.LoopMissingPurge(loopCtx, deps, 50*time.Millisecond)
 		close(done)
 	}()
 

@@ -5,6 +5,7 @@ package task_test
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -346,7 +347,7 @@ func TestLibraryScanKeepsAHashlessSeededRowWhoseFileIsOnDisk(t *testing.T) {
 			abs, rel)
 	}
 
-	purged, err := task.RunMissingPurge(ctx, deps.Files)
+	purged, err := task.RunMissingPurge(ctx, task.MissingPurgeDeps{Files: deps.Files, LibStore: deps.LibStore})
 	if err != nil {
 		t.Fatalf("RunMissingPurge: %v", err)
 	}
@@ -360,6 +361,57 @@ func TestLibraryScanKeepsAHashlessSeededRowWhoseFileIsOnDisk(t *testing.T) {
 	if _, err := deps.Files.GetByLocation(ctx, lib.ID, "Gone/Away/gone.epub"); err == nil {
 		t.Error("a row with no file behind it survived the purge sweeper")
 	}
+}
+
+// One folder the server may not open, a drive's lost+found say, used to end
+// the walk early, and every book the walk had not reached yet was flagged
+// missing and lost its files row a day later.
+func TestLibraryScanFlagsNothingItCouldNotSee(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	deps, lib, root, _ := scanFixture(t, false)
+	ctx := context.Background()
+	for i := range 20 {
+		rel := fmt.Sprintf("Author %02d/Book/book.epub", i)
+		writeBook(t, root, rel, "bytes")
+		if _, err := deps.Files.Insert(ctx, model.File{LibraryID: lib.ID, Location: rel, Format: "EPUB"}); err != nil {
+			t.Fatalf("Insert: %v", err)
+		}
+	}
+	locked := filepath.Join(root, "lost+found")
+	if err := os.Mkdir(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+	assertNoneMissing := func(when string) {
+		t.Helper()
+		if err := task.LibraryScan(ctx, jobs.LibraryScanArgs{LibraryID: lib.ID}, deps); err != nil {
+			t.Fatalf("LibraryScan %s: %v", when, err)
+		}
+		rows, err := deps.Files.ListByLibrary(ctx, lib.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range rows {
+			if f.MissingSince != nil {
+				t.Errorf("%s: %q was flagged missing", when, f.Location)
+			}
+		}
+	}
+	assertNoneMissing("beside an unreadable folder")
+
+	// The drive goes away and leaves its empty mount point.
+	aside := t.TempDir()
+	if err := os.Rename(root, filepath.Join(aside, "drive")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(aside, "drive", "lost+found"), 0o755) })
+	assertNoneMissing("with the drive unmounted")
 }
 
 // A local Library with no root really is unconfigured, and declining is

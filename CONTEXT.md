@@ -345,11 +345,13 @@ The name `LocateBook` ([[OpenBook]]) gives a book's bytes before opening them, s
 
 ### Library scan
 
-`task.LibraryScan`; on-demand snapshot-then-walk-then-reconcile over a Library, scoped to drift detection only (ADR-0018). The worker is wiring — resolve the handle via [[LibraryStore]], hand [[Reconcile]] the walk and the files repo, touch-scan, log — and its one policy decision is which walk failures abort the scan: `ErrNoWalkRoot` aborts before anything is written, because reconciling an empty listing flags every row in the Library missing, while a walk that failed partway is logged and its partial listing reconciled. No periodic timer — admin triggers the worker explicitly. Distinct from earlier scan-as-ingest behavior (ADR-0004, superseded).
+`task.LibraryScan`; on-demand snapshot-then-walk-then-reconcile over a Library, scoped to drift detection only (ADR-0018). The worker is wiring — resolve the handle via [[LibraryStore]], hand [[Reconcile]] the walk and the files repo, touch-scan, log — and its one policy decision is which failures are worth a retry: an unconfigured Library (`ErrNoWalkRoot`) and one that lists nothing (`ErrNothingListed`) are states to report, anything else is retried. A scan flags only what it could have seen: see [[Reconcile]]. No periodic timer — admin triggers the worker explicitly. Distinct from earlier scan-as-ingest behavior (ADR-0004, superseded).
 
 ### Reconcile
 
 `scan.Reconcile(ctx, ReconcileInput) (ReconcileReport, error)`; the drift policy itself, over one seam — `scan.FileState`, four methods on the files table (list by library, update location, mark missing, clear missing). Acts on all four Differ buckets: **New** entries go to [[Relocate by hash]]; **Missing** entries are soft-flagged via `MarkMissing` for the 24h purge sweeper, skipping rows this same scan relocated and rows already flagged; **Changed** and **Unchanged** are no-ops apart from clearing `missing_since` on reappearance. Reading the files table and walking return errors; per-row write failures are logged and skipped.
+
+**It judges only what the walk could see.** A walk error aborts before anything is written. A `*PartialWalk` is the exception: rows in the folders it names are neither flagged nor relocated, and the rest is reconciled. A walk that lists nothing while the Library has files rows is `ErrNothingListed` — an unmounted drive leaves an empty mount point that answers exactly like a Library whose every file was deleted. So deleting *every* file of a Library by hand leaves its rows unflagged; delete the books, or the Library.
 
 **The walk is a function Reconcile calls, not a listing it is handed, because the order is part of the policy: the files snapshot must be taken *before* the walk starts.** Bookdrop places a book's bytes and only then inserts its row (`BookDropService.Approve`), so the two straddle a walk that has already passed the destination folder — snapshot afterwards and that row is present while the walk that could not have seen the file says Missing, so it gets flagged and the 24h sweeper deletes it: a [[Book]] with no [[Files row]] pointing at bytes that are right there, the #264 shape again. Snapshot first and the row is simply not in it, so it cannot be classified at all and the next scan picks it up. Scans are admin-triggered with no periodic timer, so "some later scan will clear the flag" is not a guarantee. Pinned DB-free by `TestReconcileIgnoresARowCreatedDuringTheWalk`, which inserts mid-walk exactly where Approve does.
 
@@ -357,7 +359,7 @@ The name `LocateBook` ([[OpenBook]]) gives a book's bytes before opening them, s
 
 ### Walker
 
-`service.LibraryHandle.Walk`; the whole listing side, returning `[]scan.WalkEntry{Location, Key, Size, Mtime, ETag}`. It answers the rooting question once and yields **library-relative** `Location`s for both kinds of Backend — an object store from the top of its own prefix, a local Backend from the Library root under a `/`-rooted LocalFS (ADR-0030 §1) — while carrying through the `Key` the object was listed under, so a caller reading the bytes does not re-derive one. Returns `service.ErrNoWalkRoot` for a local Library with no root, which must never be confused with an empty walk: that reads as "every file is gone". A walk that fails partway returns what it collected *and* the error, for the same reason.
+`service.LibraryHandle.Walk`; the whole listing side, returning `[]scan.WalkEntry{Location, Key, Size, Mtime, ETag}`. It answers the rooting question once and yields **library-relative** `Location`s for both kinds of Backend — an object store from the top of its own prefix, a local Backend from the Library root under a `/`-rooted LocalFS (ADR-0030 §1) — while carrying through the `Key` the object was listed under, so a caller reading the bytes does not re-derive one. Returns `service.ErrNoWalkRoot` for a local Library with no root, which must never be confused with an empty walk: that reads as "every file is gone". A folder it may not read is stepped over: the walk returns everything else with a `*scan.PartialWalk` naming the folders. Any other error means the listing broke off, and it says nothing about the files it did not reach.
 
 There is no `scan.Walk`: it used to be a channel pair plus a drain invariant whose only caller drained it straight into this slice. Cancellation still surfaces — storage iterators check `ctx` themselves.
 
@@ -443,7 +445,7 @@ A work function is `func(ctx, args, jobs.Attempt) error`. The attempt — River'
 
 ### Missing purge
 
-`task.LoopMissingPurge`; hourly sweeper that deletes `files` rows whose `missing_since` is older than 24h.
+`task.LoopMissingPurge`; hourly sweeper that deletes `files` rows whose `missing_since` is older than 24h. It looks for each file again first (`LibraryHandle.Exists`), because the flag is only what one scan saw and nothing restores a deleted row: a file that is back loses its flag, and one that cannot be looked for keeps its row.
 
 ---
 

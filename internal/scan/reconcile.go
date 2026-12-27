@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/blackforge/embookshelf/internal/model"
@@ -66,12 +67,9 @@ type ReconcileInput struct {
 	// is simply not in the snapshot, so it cannot be classified at all.
 	// It is picked up, correctly, by the next scan.
 	//
-	// Returning an error aborts the scan before anything is written.
-	// A caller that would rather reconcile a partial listing than abort
-	// says so by logging and returning what it collected with a nil
-	// error — the choice is the caller's because only the caller can
-	// tell "the walk failed partway" from "this library is unconfigured",
-	// and reconciling an empty listing flags every row in the library.
+	// Returning an error aborts the scan before anything is written, with
+	// one exception: a *PartialWalk says exactly which folders were not
+	// read, and the rest of the listing is reconciled.
 	Walk func(ctx context.Context) ([]WalkEntry, error)
 	// Store reads bytes for the relocate-by-hash pass. A nil Store
 	// disables that pass rather than failing the scan.
@@ -122,7 +120,9 @@ type ReconcileReport struct {
 // the rest of the library its scan. Only reading the files table and
 // walking return an error, because both are ways of ending up with a
 // listing that isn't the library, and acting on one of those flags rows
-// that are perfectly fine.
+// that are perfectly fine. A walk that listed nothing at all is the same
+// case (ErrNothingListed), and a row in a folder the walk could not read is
+// neither flagged nor moved.
 func Reconcile(ctx context.Context, in ReconcileInput) (ReconcileReport, error) {
 	if in.Files == nil {
 		return ReconcileReport{}, errors.New("reconcile: no file state")
@@ -139,11 +139,20 @@ func Reconcile(ctx context.Context, in ReconcileInput) (ReconcileReport, error) 
 	// Strictly after the snapshot. Nothing has been written yet, so an
 	// aborted walk leaves the library exactly as it found it.
 	walked, err := in.Walk(ctx)
-	if err != nil {
+	var partial *PartialWalk
+	if err != nil && !errors.As(err, &partial) {
 		return ReconcileReport{}, err
+	}
+	if len(walked) == 0 && len(dbFiles) > 0 {
+		return ReconcileReport{}, ErrNothingListed
 	}
 
 	cs := Diff(walked, dbFiles)
+	if partial != nil {
+		slog.Warn("library scan: some folders could not be read; their files are left as they were",
+			"library_id", in.LibraryID, "err", partial)
+		cs.Missing = slices.DeleteFunc(cs.Missing, partial.hides)
+	}
 
 	// Unchanged: clear missing flag if file reappeared.
 	for _, f := range cs.Unchanged {
