@@ -6,8 +6,8 @@ import { defineMutation } from "./mutation"
 import { defineQuery } from "./query"
 
 // Mirrors internal/handler/annotations.go annotationDTO.
-// `kind` is derived in the client — the server treats highlights and
-// margin notes as the same row with different fields populated.
+// What it is, is derived in the client (`describeAnnotation`) — to the server
+// highlights, notes and bookmarks are one row with different fields filled.
 export type Annotation = {
   id: string
   bookId: string
@@ -19,14 +19,21 @@ export type Annotation = {
   updatedAt: string
 }
 
-export type AnnotationKind = "highlight" | "note" | "highlight+note"
-
-export function annotationKind(a: Annotation): AnnotationKind {
-  const hasHighlight = !!a.selectedText
-  const hasNote = !!a.note
-  if (hasHighlight && hasNote) return "highlight+note"
-  if (hasHighlight) return "highlight"
-  return "note"
+/**
+ * What an annotation is called, and the passage of the book it quotes. A
+ * bookmark quotes none: its `selectedText` is the label `createBookmark`
+ * had to put somewhere.
+ */
+export function describeAnnotation(a: Annotation): {
+  label: string
+  quote?: string
+} {
+  if (a.color === BOOKMARK) return { label: "Bookmark" }
+  if (!a.selectedText) return { label: "Note" }
+  return {
+    label: a.note ? "Highlight · Note" : "Highlight",
+    quote: a.selectedText,
+  }
 }
 
 export type CreateAnnotationInput = {
@@ -104,6 +111,8 @@ export const createAnnotation = defineMutation({
   ],
 })
 
+const BOOKMARK = "bookmark"
+
 // A bookmark is a zero-text annotation at the current position, marked
 // `color: "bookmark"` so the notebook can group it apart from highlights
 // and notes. The annotations CHECK constraint requires `selected_text` or
@@ -122,7 +131,7 @@ export const createBookmark = defineMutation({
       body: {
         locator: encodeLocator(args.locator),
         selectedText: bookmarkLabel(args.locator),
-        color: "bookmark",
+        color: BOOKMARK,
       },
     }),
   invalidates: (args) => [

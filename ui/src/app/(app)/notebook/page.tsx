@@ -1,8 +1,8 @@
 "use client"
 
 import {
-  annotationKind,
   deleteAnnotation,
+  describeAnnotation,
   recentAnnotationsQuery,
 } from "@/api/annotations"
 import { useApiMutation } from "@/api/mutation"
@@ -63,7 +63,7 @@ export default function Notebook() {
         )}
         {rows.map((a) => {
           const book = bookIndex.get(a.bookId)
-          const kind = annotationKind(a)
+          const { label, quote } = describeAnnotation(a)
           return (
             <div
               key={a.id}
@@ -118,11 +118,7 @@ export default function Notebook() {
                     style={{ display: "flex", alignItems: "center", gap: 8 }}
                   >
                     <span className="t-micro">
-                      {kind === "highlight"
-                        ? "highlight"
-                        : kind === "highlight+note"
-                          ? "highlight · note"
-                          : "note"}
+                      {label.toLowerCase()}
                       {a.locator ? ` · ${locatorLabel(a.locator)}` : ""} ·{" "}
                       {new Date(a.createdAt).toLocaleDateString()}
                     </span>
@@ -141,7 +137,7 @@ export default function Notebook() {
                     </Button>
                   </div>
                 </div>
-                {a.selectedText && (
+                {quote && (
                   <p
                     style={{
                       fontSize: 15,
@@ -153,7 +149,7 @@ export default function Notebook() {
                       marginBottom: a.note ? 10 : 0,
                     }}
                   >
-                    {a.selectedText}
+                    {quote}
                   </p>
                 )}
                 {a.note && (

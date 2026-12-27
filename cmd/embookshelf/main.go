@@ -140,6 +140,8 @@ database must be empty; migrations are applied to it automatically.
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	srv.RegisterOnShutdown(a.EndStreams)
+
 	// Track whether ListenAndServe died on its own (bind error, etc.) so
 	// we can propagate a non-zero exit — otherwise air sees exit 0 and
 	// won't flag the failure, and the operator only learns the port is

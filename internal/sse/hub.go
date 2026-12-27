@@ -34,6 +34,7 @@ type Hub struct {
 	mu   sync.Mutex
 	subs map[int]subscription
 	next int
+	done bool
 }
 
 func NewHub() *Hub {
@@ -55,7 +56,11 @@ func (h *Hub) Subscribe(userID string, buffer int) (<-chan Event, func()) {
 	h.mu.Lock()
 	id := h.next
 	h.next++
-	h.subs[id] = subscription{userID: userID, ch: ch}
+	if h.done {
+		close(ch)
+	} else {
+		h.subs[id] = subscription{userID: userID, ch: ch}
+	}
 	h.mu.Unlock()
 
 	cancel := func() {
@@ -104,6 +109,19 @@ func (h *Hub) deliver(aud Audience, ev Event) {
 			delete(h.subs, id)
 			close(sub.ch)
 		}
+	}
+}
+
+// Close ends every subscription, and any made later, because the server is
+// stopping. An open stream is a request that never finishes by itself, and
+// http.Server.Shutdown waits for every request.
+func (h *Hub) Close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.done = true
+	for id, sub := range h.subs {
+		delete(h.subs, id)
+		close(sub.ch)
 	}
 }
 

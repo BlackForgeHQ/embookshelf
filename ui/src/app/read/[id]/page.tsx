@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState } from "react"
 
+import type { CreateAnnotationInput } from "@/api/annotations"
 import type { BookDetail } from "@/api/books"
 import type { AudioProgress, AudioReaderHandle } from "@/components/AudioReader"
 import type {
@@ -45,6 +46,7 @@ import { NotesPanel, TypePanel } from "@/components/reader/Panels"
 import {
   bookAnnotationsQuery,
   createAnnotation,
+  describeAnnotation,
   deleteAnnotation,
 } from "@/api/annotations"
 import { bookAudiobookQuery, narrationUrl } from "@/api/audiobooks"
@@ -61,6 +63,15 @@ import { useRouteId } from "@/hooks/useRoute"
 import { useAppRouter } from "@/lib/navigation"
 
 type TocItem = { label: string; href: string }
+
+/** The note for this place that would not save, to offer again. */
+const unsavedNote = (
+  mut: { isError: boolean; variables?: { body: CreateAnnotationInput } },
+  locator: string
+) =>
+  mut.isError && mut.variables?.body.locator === locator
+    ? mut.variables.body.note
+    : undefined
 
 export default function Reader() {
   const id = useRouteId()
@@ -281,7 +292,9 @@ function TextReaderShell({ book }: { book: BookDetail }) {
     () =>
       (annotations.data ?? [])
         .filter(
-          (a) => !!a.selectedText && decodeLocator(a.locator)?.kind === "cfi"
+          (a) =>
+            !!describeAnnotation(a).quote &&
+            decodeLocator(a.locator)?.kind === "cfi"
         )
         // Literal, not var(--color-highlight): the fill lands in the
         // epub.js overlay where the app's custom properties may not
@@ -481,7 +494,10 @@ function TextReaderShell({ book }: { book: BookDetail }) {
                 size="sm"
                 disabled={createAnnotationMut.isPending}
                 onClick={() => {
-                  const note = window.prompt("Add a note for this selection:")
+                  const note = window.prompt(
+                    "Add a note for this selection:",
+                    unsavedNote(createAnnotationMut, pendingSelection.cfiRange)
+                  )
                   if (!note?.trim()) return
                   createAnnotationMut.mutate({
                     bookId: book.id,
@@ -713,17 +729,19 @@ function PdfReaderShell({ book }: { book: BookDetail }) {
                 className="w-full"
                 disabled={createAnnotationMut.isPending}
                 onClick={() => {
+                  const locator = encodeLocator({
+                    kind: "page",
+                    page: pageState.current,
+                  })
                   const note = window.prompt(
-                    `Note on page ${pageState.current}:`
+                    `Note on page ${pageState.current}:`,
+                    unsavedNote(createAnnotationMut, locator)
                   )
                   if (!note?.trim()) return
                   createAnnotationMut.mutate({
                     bookId: book.id,
                     body: {
-                      locator: encodeLocator({
-                        kind: "page",
-                        page: pageState.current,
-                      }),
+                      locator,
                       note: note.trim(),
                     },
                   })

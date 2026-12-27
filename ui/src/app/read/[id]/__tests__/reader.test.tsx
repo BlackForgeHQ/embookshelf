@@ -231,3 +231,27 @@ it("keeps a comic open when one page image fails to load", async () => {
   expect(screen.queryByRole("alert")).toBeNull()
   expect(screen.getByAltText("Page 1")).not.toBeNull()
 })
+
+// The browser's prompt is gone once it is answered, and so was the note.
+it("offers a note that would not save again", async () => {
+  open({ format: "PDF", progress: 0.5, resumeCfi: "page:120" })
+  const prompt = vi.fn<(m: string, was?: string) => string | null>(() => "worth keeping")
+  vi.stubGlobal("prompt", prompt)
+  const answer = globalThis.fetch
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+    init?.method === "POST" && url.endsWith("/annotations")
+      ? Promise.resolve(json({ error: "down" }, 503))
+      : answer(url, init)
+  )
+  await screen.findByText("A · p.120 / p.240")
+  fireEvent.click(screen.getByLabelText("Notes"))
+  const add = await screen.findByRole<HTMLButtonElement>("button", { name: /New note on page/ })
+  const offered = async () => {
+    await waitFor(() => expect(add.disabled).toBe(false))
+    fireEvent.click(add)
+    return prompt.mock.lastCall?.[1]
+  }
+
+  expect(await offered()).toBeUndefined()
+  await waitFor(async () => expect(await offered()).toBe("worth keeping"))
+})

@@ -122,7 +122,10 @@ export function OidcPanel() {
           </div>
           <Switch
             checked={form.forceOnly}
-            disabled={!canForceOnly}
+            // The conditions are for turning a switch on. Off always works,
+            // here and for each provider: a save the server refuses because of
+            // one could otherwise not be put right.
+            disabled={!canForceOnly && !form.forceOnly}
             onCheckedChange={(v) => draft.patch("forceOnly", v)}
             aria-label="Force OIDC"
           />
@@ -313,10 +316,12 @@ function PresetProviderPanel({
           <Switch
             checked={value.enabled}
             disabled={
-              value.clientId === "" ||
-              (!value.clientSecretSet && secret.value === "")
+              !value.enabled &&
+              (value.clientId === "" ||
+                (!value.clientSecretSet && secret.value === ""))
             }
             onCheckedChange={(v) => onChange({ ...value, enabled: v })}
+            aria-label={`Enable ${title}`}
           />
         </div>
         <p
@@ -450,8 +455,9 @@ function GenericOidcPanel({
           </div>
           <Switch
             checked={value.enabled}
-            disabled={!canEnable}
+            disabled={!canEnable && !value.enabled}
             onCheckedChange={(v) => onChange({ ...value, enabled: v })}
+            aria-label="Enable custom OIDC provider"
           />
         </div>
         <Field label="Provider display name">
