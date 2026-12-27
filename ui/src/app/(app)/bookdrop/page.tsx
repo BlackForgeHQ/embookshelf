@@ -5,7 +5,6 @@ import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import type { ReactNode } from "react"
 
-import type { ApiError } from "@/api/client"
 import type { BookDropItem, BookDropUploadResult } from "@/api/bookdrop"
 import type { Library } from "@/api/books"
 import {
@@ -60,22 +59,34 @@ export default function BookDrop() {
     queueMicrotask(() => setSelectedId(current.id))
   }
 
-  // Both report inline: the detail pane below renders `error` in the
-  // place the reviewer is already looking, above the row that refused.
+  // What is said of one row is kept under its id, so it is there when the
+  // row is open and not above another: why it was refused, and where it is
+  // to go.
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const noteError = (id: string, message: string) =>
+    setErrors((prev) => ({ ...prev, [id]: message }))
+
+  const [chosen, setChosen] = useState<Record<string, string>>({})
+  // A row nobody has chosen for goes where the last choice went: a folder of
+  // files for one library is one choice, not twenty.
+  const [lastChosen, setLastChosen] = useState<string | undefined>(undefined)
+  const libraryFor = (id: string) =>
+    chosen[id] ?? lastChosen ?? libraries.data?.[0]?.id
+
+  // All three report inline: the detail pane renders the row's error in the
+  // place the reviewer is already looking.
   const approveMut = useApiMutation(approveBookDrop, {
     reportErrors: "inline",
     onSuccess: (book) => {
       router.push(paths.book(book.id))
     },
+    onError: (err, { id }) => noteError(id, err.message),
   })
 
-  const rejectMut = useApiMutation(rejectBookDrop, { reportErrors: "inline" })
-
-  // Only the two single-row controls report here. The sweep's failures
-  // belong to rows the reviewer may not have selected, so pinning one of
-  // them above whichever row happens to be open would say the wrong
-  // thing about the wrong file.
-  const error = approveMut.error ?? rejectMut.error
+  const rejectMut = useApiMutation(rejectBookDrop, {
+    reportErrors: "inline",
+    onError: (err, id) => noteError(id, err.message),
+  })
 
   // The sweep is the reviewable phase, not everything approvable: a
   // failed row can be approved one at a time, by someone who has read
@@ -87,16 +98,22 @@ export default function BookDrop() {
   // row — one click that fires twenty approvals would raise twenty
   // toasts, none of which says how the sweep as a whole went — and it
   // does not navigate, because where to go is a decision the sweep can
-  // only make once every row has settled.
-  const sweepMut = useApiMutation(approveBookDrop, { reportErrors: "inline" })
+  // only make once every row has settled. Each refusal waits on its row.
+  const sweepMut = useApiMutation(approveBookDrop, {
+    reportErrors: "inline",
+    onError: (err, { id }) => noteError(id, err.message),
+  })
   const [sweeping, setSweeping] = useState(false)
 
   const approveSweep = async () => {
     const rows = sweepable
     if (sweeping || rows.length === 0) return
     setSweeping(true)
+    setErrors({})
     const settled = await Promise.allSettled(
-      rows.map((item) => sweepMut.mutateAsync({ id: item.id }))
+      rows.map(({ id }) =>
+        sweepMut.mutateAsync({ id, libraryId: libraryFor(id) })
+      )
     )
     setSweeping(false)
 
@@ -141,6 +158,7 @@ export default function BookDrop() {
               variant="accent"
               size="sm"
               disabled={sweeping || readyCount === 0}
+              title="Each file goes to the library chosen under “Add to”"
               onClick={() => {
                 void approveSweep()
               }}
@@ -195,12 +213,27 @@ export default function BookDrop() {
             <DetailPane
               item={current}
               libraries={libraries.data ?? []}
-              error={error}
+              libraryId={libraryFor(current.id)}
+              onLibraryChange={(libraryId) => {
+                setChosen((prev) => ({ ...prev, [current.id]: libraryId }))
+                setLastChosen(libraryId)
+              }}
+              error={errors[current.id]}
               busy={approveMut.isPending || rejectMut.isPending || sweeping}
-              onApprove={(libraryId) =>
-                approveMut.mutate({ id: current.id, libraryId })
+              importing={
+                approveMut.isPending && approveMut.variables.id === current.id
               }
-              onReject={() => rejectMut.mutate(current.id)}
+              onApprove={() => {
+                noteError(current.id, "")
+                approveMut.mutate({
+                  id: current.id,
+                  libraryId: libraryFor(current.id),
+                })
+              }}
+              onReject={() => {
+                noteError(current.id, "")
+                rejectMut.mutate(current.id)
+              }}
             />
           ) : (
             <EmptyDetail />
@@ -449,24 +482,14 @@ function QueueRow({
 
 function DetailPane({
   item,
-  libraries,
   error,
-  busy,
-  onApprove,
-  onReject,
-}: {
-  item: BookDropItem
-  libraries: Array<Library>
-  error: ApiError | null
-  busy: boolean
-  onApprove: (libraryId?: string) => void
-  onReject: () => void
-}) {
+  ...approval
+}: { item: BookDropItem; error?: string } & Omit<ApprovalBarProps, "item">) {
   const view = bookdropView(item)
 
   return (
     <div className="bdrop-detail-inner">
-      {error && <Notice className="mb-6">{error.message}</Notice>}
+      {error && <Notice className="mb-6">{error}</Notice>}
 
       <div className="bdrop-detail-head">
         <div className="min-w-0">
@@ -486,7 +509,7 @@ function DetailPane({
       </div>
 
       <div className="bdrop-content">
-        <CoverPanel item={item} />
+        <CoverPanel key={item.id} item={item} />
 
         <div className="min-w-0">
           <dl className="bdrop-meta-grid">
@@ -523,13 +546,7 @@ function DetailPane({
           )}
 
           <div className="bdrop-actions">
-            <ApprovalBar
-              item={item}
-              libraries={libraries}
-              disabled={busy}
-              onApprove={onApprove}
-              onReject={onReject}
-            />
+            <ApprovalBar item={item} {...approval} />
           </div>
         </div>
       </div>
@@ -557,13 +574,14 @@ function EmptyDetail() {
   )
 }
 
+/**
+ * One row's cover, and for a PDF without one the drawing of it. Mounted anew
+ * for each row, so a row left before its cover was done is drawn when it is
+ * opened again. A cover uploaded twice is the server's to refuse (409).
+ */
 function CoverPanel({ item }: { item: BookDropItem }) {
   const queryClient = useQueryClient()
-  // Set guards against duplicate uploads on re-render / StrictMode
-  // double-effect. Survives across renders for the lifetime of the
-  // component instance. Relies on backend 409 idempotency for
-  // cross-mount duplicate suppression.
-  const uploadedRef = useRef<Set<string>>(new Set())
+  const [gaveUp, setGaveUp] = useState(false)
   // Whether a pre-approval cover can still be uploaded for this row —
   // the client half of the state gate in BookDropPutCover, which the
   // view owns and documents.
@@ -573,18 +591,21 @@ function CoverPanel({ item }: { item: BookDropItem }) {
     if (item.format !== "PDF") return
     if (item.hasCover) return
     if (!canUploadCover) return
-    if (uploadedRef.current.has(item.id)) return
-    uploadedRef.current.add(item.id)
     const ctrl = new AbortController()
     void (async () => {
       const url = bookdropFileUrl(item.id)
       const blob = await renderPdfPageOneJpeg(url, { signal: ctrl.signal })
-      if (ctrl.signal.aborted || !blob) return
+      if (ctrl.signal.aborted) return
+      if (!blob) {
+        setGaveUp(true)
+        return
+      }
       try {
         await putBookDropCover(item.id, blob)
         queryClient.invalidateQueries({ queryKey: bookdropQueryKey })
       } catch (err) {
         console.warn("auto cover upload failed", err)
+        setGaveUp(true)
       }
     })()
     return () => {
@@ -600,7 +621,7 @@ function CoverPanel({ item }: { item: BookDropItem }) {
         <div className="bdrop-cover-blank">
           <Icon name="book" size={28} className="mb-2 text-(--color-ink-3)" />
           <span className="bdrop-cover-blank-label">
-            {item.format === "PDF" && canUploadCover
+            {item.format === "PDF" && canUploadCover && !gaveUp
               ? "rendering cover…"
               : "no cover detected"}
           </span>
@@ -610,41 +631,42 @@ function CoverPanel({ item }: { item: BookDropItem }) {
   )
 }
 
+type ApprovalBarProps = {
+  item: BookDropItem
+  libraries: Array<Library>
+  libraryId?: string
+  onLibraryChange: (libraryId: string) => void
+  /** Something is being approved or discarded, this row or another. */
+  busy: boolean
+  /** This row is being approved. */
+  importing: boolean
+  onApprove: () => void
+  onReject: () => void
+}
+
 function ApprovalBar({
   item,
   libraries,
-  disabled,
+  libraryId,
+  onLibraryChange,
+  busy,
+  importing,
   onApprove,
   onReject,
-}: {
-  item: BookDropItem
-  libraries: Array<Library>
-  disabled: boolean
-  onApprove: (libraryId?: string) => void
-  onReject: () => void
-}) {
-  const [libraryId, setLibraryId] = useState<string | undefined>(
-    libraries[0]?.id
-  )
+}: ApprovalBarProps) {
   const { canApprove } = bookdropView(item)
-
-  // Drives the approve button's label morph: `disabled` covers reject
-  // and sweep too, so the "Importing…" state only shows for the click
-  // that actually started an approval.
-  const [approving, setApproving] = useState(false)
-  const importing = approving && disabled
-  if (approving && !disabled) setApproving(false)
 
   return (
     <>
       {libraries.length > 0 && (
         <div className="flex items-center gap-2">
           <span className="t-label">Add to</span>
-          <Select
-            value={libraryId}
-            onValueChange={(v) => setLibraryId(v || undefined)}
-          >
-            <SelectTrigger size="sm" className="w-auto min-w-[160px]">
+          <Select value={libraryId} onValueChange={onLibraryChange}>
+            <SelectTrigger
+              size="sm"
+              className="w-auto min-w-[160px]"
+              aria-label="Add to"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -658,11 +680,8 @@ function ApprovalBar({
         </div>
       )}
       <Button
-        disabled={disabled || !canApprove}
-        onClick={() => {
-          setApproving(true)
-          onApprove(libraryId)
-        }}
+        disabled={busy || !canApprove}
+        onClick={onApprove}
       >
         <span className="morph-label">
           <span data-active={!importing}>
@@ -676,7 +695,7 @@ function ApprovalBar({
       <span className="spacer" />
       <Button
         variant="ghost"
-        disabled={disabled}
+        disabled={busy}
         className="text-(--color-accent-ink) hover:bg-(--color-accent-soft) hover:text-(--color-accent-ink)"
         onClick={onReject}
       >
