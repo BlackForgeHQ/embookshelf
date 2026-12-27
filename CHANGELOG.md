@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.17](https://github.com/BlackForgeHQ/embookshelf/compare/v0.6.16...v0.6.17) (2026-12-27)
+
+
+### Bug Fixes
+
+* keep files, edits and sessions from being lost ([#484](https://github.com/BlackForgeHQ/embookshelf/issues/484)) ([508f51c](https://github.com/BlackForgeHQ/embookshelf/commit/508f51c3db8bf1564534faf73aa817a7fa208188))
+* let SSO be switched off, keep failed notes, name bookmarks, stop at once ([#486](https://github.com/BlackForgeHQ/embookshelf/issues/486)) ([312650f](https://github.com/BlackForgeHQ/embookshelf/commit/312650f9f404f6f7cdc3a2b9d050707db8ee4d90))
+
 ## [0.6.16](https://github.com/BlackForgeHQ/embookshelf/compare/v0.6.15...v0.6.16) (2026-12-27)
 
 
