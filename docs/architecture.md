@@ -977,13 +977,6 @@ right component by `book.format`, debounces progress writes by
 600 ms, and flushes any pending tick via a raw `fetch` inside the
 cleanup effect so a short reading session still records progress.
 
-Reader typography (font, size, line-height) is driven per-user by
-[`readingPreferences.ts`](../ui/src/lib/readingPreferences.ts) — stored
-in `localStorage`, editable from the Settings → Reading preferences
-pane via shadcn `Select` + `Switch` + range inputs. Promoting this to a
-server-side `reader_preferences` table is the next step for cross-device
-parity.
-
 ### 5.7 Realtime (SSE)
 
 [`useRealtime`](../ui/src/api/realtime.ts) is mounted once inside the
@@ -1082,8 +1075,8 @@ and `libraries.org_mode` (`000030`, only one mode survived).
 Genuinely future tables (no migration yet):
 
 - `audit_logs`, `user_content_restrictions` (parental gates).
-- `reader_preferences` (server-side promotion of today's `localStorage`
-  preferences for cross-device parity).
+- `reader_preferences` (theme, font and size per user; the reader has no
+  such settings today).
 - `email_providers` (Send-to-Kindle blocked on SMTP).
 
 Postgres features used across the schema:

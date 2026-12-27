@@ -354,8 +354,8 @@ Left-nav panels at `/settings`:
   preview / wipe orphan files (cross-user blast radius, ADR-0014).
 
 Per-user preferences live at `/account` (profile, password, linked
-OIDC identities) and in a sidebar-footer dropdown (reading
-preferences, device sync, sign out).
+OIDC identities) and in a sidebar-footer dropdown (device sync, sign
+out).
 
 ### Device sync
 - **reMarkable Paper Pro** pairing with a one-time code; push any book

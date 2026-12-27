@@ -575,14 +575,9 @@ function LandingPage() {
               <h2 className="section-h2">A reading experience that respects the text.</h2>
               <p className="section-sub">
                 The embookshelf reader uses Literata — commissioned for Google
-                Play Books — as its default reading face. Theme, font, size and
-                line height are saved per user.
+                Play Books — as its reading face.
               </p>
               <ul className="reader-checklist">
-                <li>
-                  <CheckIcon />
-                  Light, sepia and dark themes, one page or two
-                </li>
                 <li>
                   <CheckIcon />
                   Table of contents, bookmarks, highlights, margin notes

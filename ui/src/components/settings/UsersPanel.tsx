@@ -95,7 +95,7 @@ export function UsersPanel() {
       </div>
       <p className="mb-6 text-sm text-muted-foreground italic">
         Admins see every settings pane; regular users see only their own
-        Account, Reading preferences, Device sync, and shelves.
+        Account, My shelves, Device sync, and MCP access.
       </p>
 
       {createOpen && (
