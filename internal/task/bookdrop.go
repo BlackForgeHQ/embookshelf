@@ -27,11 +27,9 @@ import (
 // BookDropDeps groups the services BookDropIngest needs.
 type BookDropDeps struct {
 	Svc *service.BookDropService
-	// Resolver maps a backend_id to Storage. Bookdrop ingest uses the
-	// default backend (empty backend_id) because the bookdrop item does
-	// not yet carry a library_id at ingest time. Limitation: sidecars
-	// for libraries on non-default backends are not read during ingest.
-	// Plan F2 addresses this when bookdrop carries library_id.
+	// Resolver maps a backend_id to Storage. Ingest reads the staging
+	// directory, which is local whatever library the book ends up in: the
+	// empty backend_id.
 	Resolver storage.Resolver
 }
 
@@ -121,9 +119,6 @@ func BookDropIngest(ctx context.Context, args jobs.BookDropIngestArgs, deps Book
 		return err
 	}
 
-	// Resolve the default storage backend for Source-based extraction and
-	// sidecar reads. Bookdrop ingest doesn't know the library_id at this
-	// point, so always use the default backend (empty backend_id).
 	var store storage.Storage
 	if deps.Resolver != nil {
 		if resolved, resolveErr := deps.Resolver.Resolve(""); resolveErr == nil {

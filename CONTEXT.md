@@ -191,7 +191,7 @@ Stated on `storage.Source` (#343): `ReadAt` carries no context, so every remote 
 
 ### Resolver
 
-`storage.Resolver`; maps a backend id (or library) to its `Storage`. Constructed at boot from `storage_backends` rows.
+`storage.Resolver`; maps a backend id to its `Storage`. Built at boot from `storage_backends` rows; an id created since then is read from the table when it is first asked for, so a new S3 library needs no restart. The empty id is always the local filesystem: a library with no backend row is a local one, and so is the BookDrop staging directory. It is not a "default backend" — reading it as the oldest row sent every local file to the first S3 library's bucket.
 
 ### Library
 

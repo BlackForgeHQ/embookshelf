@@ -4,16 +4,21 @@ package storageloader_test
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/blackforge/embookshelf/internal/config"
+	"github.com/blackforge/embookshelf/internal/db"
 	"github.com/blackforge/embookshelf/internal/repo"
 	"github.com/blackforge/embookshelf/internal/repo/repotest"
+	"github.com/blackforge/embookshelf/internal/storage"
 	"github.com/blackforge/embookshelf/internal/storageloader"
 )
 
 // TestLoadStorageBackends_EmptyTable verifies that an empty storage_backends
-// table returns a resolver whose default is LocalFS at "/" (legacy fallback).
+// table returns a resolver whose default is LocalFS at "/".
 func TestLoadStorageBackends_EmptyTable(t *testing.T) {
 	d := repotest.New(t)
 	backendRepo := repo.NewStorageBackendRepo(d)
@@ -29,6 +34,68 @@ func TestLoadStorageBackends_EmptyTable(t *testing.T) {
 	}
 	if store == nil {
 		t.Fatal("expected non-nil default storage")
+	}
+}
+
+// The first storage_backends row of an install can be an S3 library's. What
+// has no backend row of its own is on local disk all the same.
+func TestLocalFilesStayLocalWhenTheOldestBackendIsS3(t *testing.T) {
+	ctx := context.Background()
+	backendRepo := repo.NewStorageBackendRepo(repotest.New(t))
+	if _, err := backendRepo.Create(ctx, "s3", s3Config(t)); err != nil {
+		t.Fatalf("create backend row: %v", err)
+	}
+	resolver, err := storageloader.LoadStorageBackends(ctx, backendRepo)
+	if err != nil {
+		t.Fatalf("LoadStorageBackends: %v", err)
+	}
+
+	store, err := resolver.Resolve("")
+	if err != nil {
+		t.Fatalf("resolve default: %v", err)
+	}
+	if store.Capabilities()&storage.CapObjectStore != 0 {
+		t.Error("the default storage is the S3 bucket, want the local filesystem")
+	}
+}
+
+// An S3 library is usable as soon as it exists, without a restart.
+func TestABackendCreatedAfterBootResolves(t *testing.T) {
+	ctx := context.Background()
+	backendRepo := repo.NewStorageBackendRepo(repotest.New(t))
+	resolver, err := storageloader.LoadStorageBackends(ctx, backendRepo)
+	if err != nil {
+		t.Fatalf("LoadStorageBackends: %v", err)
+	}
+	row, err := backendRepo.Create(ctx, "s3", s3Config(t))
+	if err != nil {
+		t.Fatalf("create backend row: %v", err)
+	}
+
+	store, err := resolver.Resolve(row.ID)
+	if err != nil {
+		t.Fatalf("resolve a backend created after boot: %v", err)
+	}
+	if store.Capabilities()&storage.CapObjectStore == 0 {
+		t.Error("resolved storage is not an object store")
+	}
+	if _, err := resolver.Resolve(db.NewID()); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("resolve an id with no row: err = %v, want ErrNotFound", err)
+	}
+}
+
+// s3Config names a bucket that answers the versioning probe a backend makes
+// when it is built, and nothing else.
+func s3Config(t *testing.T) map[string]any {
+	t.Helper()
+	bucket := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>`))
+	}))
+	t.Cleanup(bucket.Close)
+	return map[string]any{
+		"bucket": "books", "region": "us-east-1", "endpoint": bucket.URL,
+		"prefix": "libraries/remote/", "access_key_id": "K", "secret_access_key": "S",
+		"force_path_style": true,
 	}
 }
 

@@ -172,8 +172,8 @@ included. Tiered by role:
   - `s3/` — AWS SDK v2 implementation with presign + iter helpers.
   - `storagetest/` — shared conformance tests both backends pass.
 - `storageloader/` — Boot-time helper that reads `storage_backends`
-  rows and returns a `storage.Resolver` (per-library lookup; first
-  row is the default).
+  rows and returns a `storage.Resolver` (per-library lookup; no
+  backend row means the local filesystem).
 - `coverstore/` — Filesystem store for extracted/imported cover
   images, written under `${DATA_PATH}/covers/`. Hashed dedup
   (SHA-256) since migration `000027`.
@@ -627,8 +627,9 @@ Per-library mapping. A library row holds `kind` (local|s3) +
 `backend_id` + `root` (`storage_v2`, migration `000025`). At boot
 `storageloader.LoadStorageBackends` reads `storage_backends` and
 returns a `storage.Resolver` so each request can route to the right
-backend by library. The first row also serves as the default for
-legacy single-library installs that predate `storage_v2`.
+backend by library. A library with no `backend_id` is on the local
+filesystem. A backend created after boot is read from the table the
+first time it is asked for.
 
 **Capabilities** are advertised via a bitset (`CapPresign`,
 `CapStorageClass`, `CapVersioning`, `CapNotify`, `CapConditional`,
