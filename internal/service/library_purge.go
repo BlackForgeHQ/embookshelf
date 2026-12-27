@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 
 	"github.com/blackforge/embookshelf/internal/sidecar"
@@ -61,9 +60,6 @@ func (h *LibraryHandle) deleteOwned(ctx context.Context, locations []string) {
 		folders[filepath.Dir(file)] = struct{}{}
 	}
 	for folder := range folders {
-		// Remove takes an empty folder and refuses any other.
-		for folder != root.dir && os.Remove(folder) == nil {
-			folder = filepath.Dir(folder)
-		}
+		pruneEmptyFolders(root, folder)
 	}
 }

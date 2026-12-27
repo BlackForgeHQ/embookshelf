@@ -166,6 +166,24 @@ func TestAFailedApproveCanBeTriedAgain(t *testing.T) {
 	}
 }
 
+// Once the bytes are in place the import finishes, whoever has hung up. An
+// item handed back beside a book that exists would become a second book.
+func TestHangingUpAfterTheFileIsPlacedDoesNotUndoTheImport(t *testing.T) {
+	h := newApproveHarness(t, &fakeAutoEnrichPolicy{})
+	ctx, hangUp := context.WithCancel(t.Context())
+	h.placeWith(func() error {
+		hangUp()
+		return nil
+	})
+	book, err := h.svc.Approve(ctx, h.item.ID, h.library.ID)
+	if err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	if book.ID == "" || h.state(t) != model.BookDropImported {
+		t.Errorf("book %q, state %q, want a book and imported", book.ID, h.state(t))
+	}
+}
+
 func TestBookDropIntakeRetriesAJobTheQueueRefused(t *testing.T) {
 	h := newIntakeHarness(t)
 	p := h.writeStaged(t, "dune.epub", "bytes")

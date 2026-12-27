@@ -547,7 +547,7 @@ The roots are `service.BookFileRoots`: `BOOKDROP_PATH` plus every Library that l
 
 ### Placer
 
-`service.Placer`; the seam Approve uses to materialize a bookdrop file at its final library location. Two adapters: `LocalPlacer` (filesystem rename + collision-suffix under the library root) and `BackendPlacer` (stream-upload to a `Storage` then drop the local source). Returns `PlaceResult{Location, Size, Mtime}` — the values the `files` row needs. The `PlacerBuilder` factory injected at boot picks the adapter from `Library.BackendID`. Approve never branches on local-vs-S3.
+`service.Placer`; the seam Approve uses to materialize a bookdrop file at its final library location. Two adapters: `LocalPlacer` (hard link, or a copy across volumes, with a collision suffix, under the library root) and `BackendPlacer` (stream-upload to a `Storage`). Neither touches the staged file: Approve deletes it once the Book exists, and takes the placed file back (`LibraryHandle.unplace`) when the Book could not be created, so a failed Approve can always be tried again. Returns `PlaceResult{Location, Size, Mtime}` — the values the `files` row needs. The `PlacerBuilder` factory injected at boot picks the adapter from `Library.BackendID`. Approve never branches on local-vs-S3.
 
 Scope is **naming** a destination for a new arrival: the author/title folder, the collision suffix, the source basename. Placing bytes at a location that is already decided — a generated narration overwriting its own key — is `LibraryHandle.PlaceAt` instead, not a mode on this seam, because a flag switching the naming off would leave an adapter whose two modes share no decision.
 

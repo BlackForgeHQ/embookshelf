@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"path/filepath"
 	"time"
 
 	"github.com/blackforge/embookshelf/internal/model"
@@ -730,6 +731,22 @@ func (h *LibraryHandle) Open(ctx context.Context, location string) (storage.Sour
 		return nil, errNoStorage
 	}
 	return h.Storage.Open(ctx, h.StorageKey(location))
+}
+
+// unplace takes back a file the Placer put at a location, and the folders
+// made for it: the book it was for does not exist.
+func (h *LibraryHandle) unplace(ctx context.Context, location string) error {
+	if h.Storage == nil {
+		return errNoStorage
+	}
+	key := h.StorageKey(location)
+	if err := h.Storage.Delete(ctx, key); err != nil {
+		return err
+	}
+	if !h.IsObjectStore() {
+		pruneEmptyFolders(newLibRoot(filepath.Clean(libraryLocalRoot(h.Library))), filepath.Dir(filepath.Clean(key)))
+	}
+	return nil
 }
 
 // Exists reports whether there is a file at a library-relative location.

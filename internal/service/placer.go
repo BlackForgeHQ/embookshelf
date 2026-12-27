@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,7 +18,7 @@ import (
 )
 
 // Placer materializes a bookdrop file at its final location for a Library.
-// Two adapters: LocalPlacer (filesystem move into the per-Book folder
+// Two adapters: LocalPlacer (hard link or copy into the per-Book folder
 // under the library root) and BackendPlacer (stream-upload to a Storage
 // backend at the equivalent key prefix). Approve picks the adapter at
 // runtime via PlacerBuilder, so the service never branches on
@@ -29,10 +28,10 @@ import (
 // PlaceSource carries Author and Title so the adapter can build that
 // folder; empty values fall back to the layout package's sentinels.
 //
-// Contract: Place is destructive on the source path. After it returns,
-// the caller MUST treat src.Path as gone. Adapters capture size/mtime
-// before bytes move out of reach and surface them in PlaceResult so
-// callers do not need to re-stat.
+// Contract: Place leaves src.Path where it is, because placing is only half
+// of an import. The caller deletes the source once the catalog has the book,
+// or takes the placed file back with LibraryHandle.unplace when it does not.
+// The destination is always a new file in a folder no other Book has.
 //
 // Scope: this seam names the destination as well as writing it — the
 // {Author}/{Title}/ folder, the collision suffix, the source's basename.
@@ -118,7 +117,7 @@ func DefaultPlacerBuilder(resolver storage.Resolver) PlacerBuilder {
 	}
 }
 
-// LocalPlacer moves bytes into the Book's folder under the library
+// LocalPlacer puts bytes into the Book's folder under the library
 // filesystem root and returns the library-relative location for the
 // files row. The folder path is `{Author}/{Title}/` per ADR-0003;
 // collisions on the title segment are resolved with a ` (2)`, ` (3)`
@@ -149,7 +148,7 @@ func (p LocalPlacer) Place(_ context.Context, src PlaceSource) (PlaceResult, err
 		return PlaceResult{}, fmt.Errorf("mkdir author dir: %w", err)
 	}
 
-	// Both forms at once: the absolute one to create and move into, the
+	// Both forms at once: the absolute one to create and write into, the
 	// relative one for the files row. Nothing here trims a root back off
 	// a path it just joined one onto.
 	bookDir, folderPath, err := root.freeDir(path.Join(authorSeg, titleSeg))
@@ -160,20 +159,18 @@ func (p LocalPlacer) Place(_ context.Context, src PlaceSource) (PlaceResult, err
 		return PlaceResult{}, fmt.Errorf("mkdir book dir: %w", err)
 	}
 
-	dest := filepath.Join(bookDir, filepath.Base(src.Path))
-	if dest != src.Path {
-		dest = freeFilePath(dest)
-		if err := moveFile(src.Path, dest); err != nil {
-			return PlaceResult{}, fmt.Errorf("move: %w", err)
-		}
-	}
-
+	dest := freeFilePath(filepath.Join(bookDir, filepath.Base(src.Path)))
 	location, err := root.rel(dest)
 	if err != nil {
-		// The bytes are at dest and the row is not written: better a
-		// failed import the caller can retry than a files row holding an
-		// absolute location, which is what the old fallback wrote.
 		return PlaceResult{}, fmt.Errorf("location: %w", err)
+	}
+	// A link costs nothing and cannot overwrite. BookDrop on another
+	// volume, or a filesystem without links, gets a copy.
+	if err := os.Link(src.Path, dest); err != nil {
+		if err := copyFile(src.Path, dest); err != nil {
+			pruneEmptyFolders(root, bookDir)
+			return PlaceResult{}, fmt.Errorf("copy: %w", err)
+		}
 	}
 
 	return PlaceResult{
@@ -185,9 +182,9 @@ func (p LocalPlacer) Place(_ context.Context, src PlaceSource) (PlaceResult, err
 }
 
 // BackendPlacer streams the source file into a Storage at a key derived
-// from `{Author}/{Title}/{basename}` (per ADR-0003 §7), then removes the
-// local source. The backend itself encodes any per-library prefix
-// (Plan F), so Place returns the bare key as the location.
+// from `{Author}/{Title}/{basename}` (per ADR-0003 §7). The backend itself
+// encodes any per-library prefix (Plan F), so Place returns the bare key as
+// the location.
 type BackendPlacer struct {
 	Store storage.Storage
 }
@@ -222,13 +219,6 @@ func (p BackendPlacer) Place(ctx context.Context, src PlaceSource) (PlaceResult,
 		return PlaceResult{}, fmt.Errorf("upload: %w", err)
 	}
 
-	// Local source is now redundant. Failure is logged but non-fatal —
-	// the bytes are durable in the backend; the leftover file will be
-	// reaped by the bookdrop watcher (the row is already imported).
-	if err := os.Remove(src.Path); err != nil {
-		slog.Warn("placer: remove local after upload",
-			"path", src.Path, "err", err)
-	}
 	return PlaceResult{
 		Location:   key,
 		FolderPath: folderKey,
