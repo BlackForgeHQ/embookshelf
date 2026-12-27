@@ -11,7 +11,8 @@ import { cleanup, render, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { appConfigQuery } from "../settings"
-import { meQuery } from "../auth"
+import { meQuery, meQueryKey, signedIn } from "../auth"
+import type { AuthUser } from "../auth"
 import { SESSION_STALE_TIME, defineQuery, useApiQuery } from "../query"
 
 // The app's own client defaults, restated so this file tests what ships
@@ -67,6 +68,37 @@ describe("useApiQuery", () => {
     view.rerender(<Probe ready={true} />)
     await waitFor(() => expect(fn).toHaveBeenCalledTimes(1))
   })
+})
+
+// A spec that says nothing used to say `staleTime: undefined`, which beat the
+// client's 30 s and left every screen refetching on every visit.
+it("keeps an answer for the client's default when the spec names no policy", async () => {
+  const quiet = vi.fn(() => Promise.resolve("payload"))
+  const live = vi.fn(() => Promise.resolve("payload"))
+  function Probe() {
+    const a = useApiQuery(defineQuery({ key: ["quiet"] as const, fn: quiet })).data
+    const b = useApiQuery(defineQuery({ key: ["live"] as const, fn: live, staleTime: 0 })).data
+    return <p>{a && b && "ready"}</p>
+  }
+  for (let visit = 0; visit < 2; visit++) {
+    const view = render(<Probe />, { wrapper })
+    await view.findByText("ready")
+    view.unmount()
+  }
+
+  expect(quiet).toHaveBeenCalledTimes(1)
+  expect(live).toHaveBeenCalledTimes(2)
+})
+
+// Fresh is only good for the person it was fetched for.
+it("forgets the last person's answers when somebody signs in", () => {
+  client.setQueryData(meQueryKey, { id: "u1" })
+  client.setQueryData(["shelves"], { shelves: ["theirs"] })
+
+  signedIn(client, { id: "u2" } as AuthUser)
+
+  expect(client.getQueryData(["shelves"])).toBeUndefined()
+  expect(client.getQueryData(meQueryKey)).toEqual({ id: "u2" })
 })
 
 // ---------------------------------------------------------------------------

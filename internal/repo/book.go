@@ -142,6 +142,10 @@ func (r *BookRepo) Search(ctx context.Context, userID, librarySlug string, p mod
 		args = append(args, p.Format)
 		where = append(where, fmt.Sprintf("b.format = ANY($%d::text[])", len(args)))
 	}
+	if p.IDs != nil {
+		args = append(args, p.IDs)
+		where = append(where, fmt.Sprintf("b.id = ANY($%d::uuid[])", len(args)))
+	}
 	// recent is when a book joined what is being listed: the shelf, when
 	// somebody put it there by hand, the library otherwise.
 	join, recent := "", "b.created_at DESC"
@@ -359,15 +363,6 @@ func (r *BookRepo) GetByID(ctx context.Context, userID, id string) (model.Book, 
 		return model.Book{}, err
 	}
 	return b, nil
-}
-
-// ExistsByPath reports whether a non-deleted book already points at this
-// file. Used by the library scanner to skip files we've already imported.
-func (r *BookRepo) ExistsByPath(ctx context.Context, path string) (bool, error) {
-	const qPG = `SELECT count(*) FROM books WHERE path = $1 AND deleted_at IS NULL`
-	var n int
-	err := r.db.SQL.QueryRowContext(ctx, qPG, path).Scan(&n)
-	return n > 0, err
 }
 
 // SetCover flips the cover flags on a book. The coverstore is expected to

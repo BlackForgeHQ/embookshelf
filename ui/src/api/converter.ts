@@ -40,6 +40,7 @@ export const converterHealthQuery = defineQuery({
   key: converterHealthQueryKey,
   fn: (): Promise<ConverterHealth> =>
     api<ConverterHealth>("/api/v1/settings/converter/health"),
+  staleTime: 0,
 })
 
 // Mirrors converterCoverageDTO: the bulk card's numbers. `candidates`

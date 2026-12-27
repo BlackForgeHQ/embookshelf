@@ -182,6 +182,8 @@ export const bookdropQuery = defineQuery({
 export const bookdropFilesQuery = defineQuery({
   key: bookdropFilesQueryKey,
   fn: previewBookDropFiles,
+  // Files land in the folder without telling anybody.
+  staleTime: 0,
 })
 
 export const approveBookDrop = defineMutation({

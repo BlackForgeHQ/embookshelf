@@ -8,7 +8,12 @@ import {
   formatDuration,
   formatMissingPages,
   relativeTime,
+  volumes,
 } from "@/lib/format"
+
+it("counts one volume as one", () => {
+  expect([0, 1, 2].map(volumes)).toEqual(["0 volumes", "1 volume", "2 volumes"])
+})
 
 // These three were spelled out at their call sites — bytes twice,
 // verbatim except for the one line that mattered, and duration and cost

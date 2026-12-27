@@ -4,6 +4,7 @@ package model
 
 import (
 	"cmp"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -103,15 +104,19 @@ var editableFields = []editableField{
 	editableStr("publisher",
 		func(e *EditableMetadata) *string { return &e.Publisher },
 		func(b *Book) *string { return &b.Publisher }),
-	// Text here, a *time.Time and a denormalised Year on Book.
+	// Text here, a *time.Time and a denormalised Year on Book. A book known
+	// only by its year says the year, which reads back as the same thing.
 	{
 		Name:  "published_date",
 		Empty: func(em EditableMetadata) bool { return em.PublishedDate == "" },
 		Copy:  func(dst *EditableMetadata, src EditableMetadata) { dst.PublishedDate = src.PublishedDate },
 		FromBook: func(em *EditableMetadata, b Book) {
 			em.PublishedDate = ""
-			if b.PublishDate != nil {
+			switch {
+			case b.PublishDate != nil:
 				em.PublishedDate = b.PublishDate.Format(PublishDateLayout)
+			case b.Year > 0 && b.Year <= 9999:
+				em.PublishedDate = fmt.Sprintf("%04d", b.Year)
 			}
 		},
 		ToBook: func(b *Book, em EditableMetadata) { b.PublishDate, b.Year = parsePublishedDate(em.PublishedDate) },

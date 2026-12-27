@@ -190,3 +190,30 @@ func TestEpubRenderPropagatesMarkdownFailureVerbatim(t *testing.T) {
 // worker's own: the markdown chain (wait + verbatim propagation above)
 // and the record arm. The files-row shape lives with RecordDerived's
 // service tests (#307).
+
+// The EPUB says what language the book is in: a reader picks its voice, its
+// dictionary and its hyphenation by it. Every one used to say English.
+func TestEpubRenderStatesTheBooksLanguage(t *testing.T) {
+	for stored, want := range map[string]string{
+		"uk": "uk", "pt-BR": "pt-BR", " de ": "de", "eng": "en",
+		// Not language tags, and an EPUB has to carry one.
+		"": "en", "Ukrainian": "en", "und": "en",
+	} {
+		book := pdfBook()
+		book.Language = stored
+		deps := epubDeps(&fakeEpubStore{}, &epubRecorder{})
+		deps.Books = fakeBookReader{book: book}
+		render, got := deps.Render, ""
+		deps.Render = func(ctx context.Context, url string, req service.EpubRenderRequest) (service.ConvertResult, error) {
+			got = req.Language
+			return render(ctx, url, req)
+		}
+
+		if err := EpubRender(context.Background(), jobs.EpubRenderArgs{BookID: "b1"}, deps); err != nil {
+			t.Fatalf("EpubRender: %v", err)
+		}
+		if got != want {
+			t.Errorf("book in %q rendered as %q, want %q", stored, got, want)
+		}
+	}
+}

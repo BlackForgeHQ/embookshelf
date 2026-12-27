@@ -50,6 +50,9 @@ type Segment struct {
 type SegmentOptions struct {
 	// MaxChars bounds one segment. Zero means DefaultSegmentChars.
 	MaxChars int
+	// GapAtEveryTag reads the text as it used to be read, with a space at
+	// inline tags too, so a run planned then can still find its segments.
+	GapAtEveryTag bool
 }
 
 func (o SegmentOptions) maxChars() int {
@@ -100,7 +103,7 @@ func ExtractEPUBSegments(ctx context.Context, src storage.Source, opts SegmentOp
 		}
 
 		var b strings.Builder
-		appendDocumentText(&b, payload, int64(1)<<62)
+		appendDocumentText(&b, payload, int64(1)<<62, opts.GapAtEveryTag)
 		text := strings.TrimSpace(b.String())
 		if text == "" {
 			continue

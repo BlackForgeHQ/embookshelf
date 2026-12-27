@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+
+	"golang.org/x/text/language"
 
 	"github.com/blackforge/embookshelf/internal/jobs"
 	"github.com/blackforge/embookshelf/internal/model"
@@ -107,11 +110,22 @@ func EpubRender(ctx context.Context, a jobs.EpubRenderArgs, deps EpubRenderDeps)
 				Markdown: markdown,
 				Title:    book.Title,
 				Author:   book.Author,
-				Language: "en",
+				Language: epubLanguage(book.Language),
 			})
 		}),
 		fin.finish("record epub", func(ctx context.Context, rec service.DerivedRecord, sourceHash []byte, version string) error {
 			return deps.Renditions.MarkReady(ctx, a.BookID, rec.FileID, sourceHash, version)
 		}),
 	)
+}
+
+// epubLanguage is the book's language as an EPUB has to state it. The field
+// is free text, so it may hold "English" or nothing at all; what is not a
+// language tag stays "en", since a reader may refuse an EPUB without one.
+func epubLanguage(raw string) string {
+	tag, err := language.Parse(strings.TrimSpace(raw))
+	if err != nil || tag == language.Und {
+		return "en"
+	}
+	return tag.String()
 }

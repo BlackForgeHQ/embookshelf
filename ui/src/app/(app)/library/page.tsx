@@ -20,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { volumes } from "@/lib/format"
 import { BOOK_FORMATS } from "@/lib/formats"
 import type { LibraryView } from "@/lib/libraryView"
 import { LIBRARY_WINDOW, libraryView } from "@/lib/libraryView"
@@ -149,8 +150,8 @@ export default function LibraryPage() {
           {books.isLoading
             ? "loading…"
             : rows.length < total
-              ? `${rows.length} of ${total} volumes`
-              : `${total} volumes`}
+              ? `${rows.length.toLocaleString()} of ${volumes(total)}`
+              : volumes(total)}
         </span>
       </div>
 

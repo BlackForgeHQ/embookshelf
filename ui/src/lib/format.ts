@@ -168,3 +168,7 @@ export function relativeTime(ms: number): string {
   const d = Math.floor(h / 24)
   return `${d}d ago`
 }
+
+/** "1 volume", "2 volumes". */
+export const volumes = (n: number): string =>
+  `${n.toLocaleString()} ${n === 1 ? "volume" : "volumes"}`

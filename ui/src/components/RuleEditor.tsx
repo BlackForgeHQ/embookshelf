@@ -144,8 +144,13 @@ function blankPredicate(field: RuleField = "author"): ShelfPredicate {
   // Every FieldMeta is seeded above with at least one op; the `!` is
   // load-bearing under noUncheckedIndexedAccess.
   const op = meta.ops[0]!.op
+  // A select always shows a choice, so the rule has to hold the one shown.
   const value: string | number =
-    meta.kind === "string" || meta.kind === "tags" ? "" : 0
+    field === "format"
+      ? BOOK_FORMATS[0]
+      : meta.kind === "string" || meta.kind === "tags"
+        ? ""
+        : 0
   return { field, op, value }
 }
 
@@ -402,7 +407,7 @@ function ValueInput({
   if (predicate.field === "format") {
     return (
       <Select
-        value={String(predicate.value || "EPUB")}
+        value={String(predicate.value)}
         onValueChange={(v) => onChange({ ...predicate, value: v })}
       >
         <SelectTrigger className="w-full">

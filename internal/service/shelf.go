@@ -4,18 +4,12 @@ package service
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/repo"
 	"github.com/blackforge/embookshelf/internal/sse"
 )
-
-// ErrShelfPublishForbidden is returned when a non-admin tries to flip a
-// shelf's is_public flag. Admins can only publish their own shelves;
-// the repo layer enforces ownership separately via ErrNotFound.
-var ErrShelfPublishForbidden = errors.New("only admins can share shelves")
 
 type ShelfService struct {
 	repo *repo.ShelfRepo

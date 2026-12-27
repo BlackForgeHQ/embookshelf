@@ -4,6 +4,8 @@ import { toast } from "sonner"
 import type { QueryKey } from "@tanstack/react-query"
 
 import { bookdropQueryKey } from "./bookdrop"
+import { shelvesQueryKey } from "./books"
+import type { ShelvesPayload } from "./books"
 import { collectionChanged, narrationChanged, shelvesChanged } from "./facts"
 import { bookGuideQueryKey } from "./guides"
 import { settingsUsersQueryKey } from "./settings"
@@ -112,6 +114,11 @@ export function useRealtime() {
       // doesn't sit on a 404 mid-page.
       "shelf.public.removed": (raw) => {
         const payload = parseSharedShelfPayload(raw)
+        // The owner did this, and the sidebar follows the shelf to its
+        // new address. Asked before the reload, which drops the row.
+        const mine = queryClient
+          .getQueryData<ShelvesPayload>(shelvesQueryKey)
+          ?.shelves.some((s) => s.slug === payload?.slug && !s.ownerName)
         reload(shelvesChanged(payload?.slug))
         // Read at event time: the viewer may have navigated many times
         // since this listener was attached.
@@ -119,6 +126,7 @@ export function useRealtime() {
         const shelf = new URLSearchParams(search).get("shelf")
         if (
           payload &&
+          !mine &&
           pathname.startsWith("/library") &&
           shelf === payload.slug
         ) {

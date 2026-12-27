@@ -89,15 +89,17 @@ func TestAGuideIsQueuedOnce(t *testing.T) {
 	}
 }
 
-// TestANarrationIsNotQueuedOverItself — the status read asks for finalize on
+// TestAJobIsNotQueuedOverItself — the status read asks for finalize on
 // every poll of a finished run, and Retry asks for every segment that is
 // not done. Neither may put a second worker on the same audio. Another
-// generation is another run.
-func TestANarrationIsNotQueuedOverItself(t *testing.T) {
+// generation is another run. A double click on Send to Kindle must not mail
+// the book twice; somebody else's Kindle is another delivery.
+func TestAJobIsNotQueuedOverItself(t *testing.T) {
 	q, _ := queueForTest(t)
 	for _, pair := range [][2]jobs.Args{
 		{jobs.AudiobookFinalizeArgs{BookID: "b1", Generation: 1}, jobs.AudiobookFinalizeArgs{BookID: "b1", Generation: 2}},
 		{jobs.AudiobookSegmentArgs{BookID: "b1", Seq: 3, Generation: 1}, jobs.AudiobookSegmentArgs{BookID: "b1", Seq: 3, Generation: 2}},
+		{jobs.SendToKindleArgs{BookID: "b1", UserID: "u1"}, jobs.SendToKindleArgs{BookID: "b1", UserID: "u2"}},
 	} {
 		for range 8 {
 			if err := q.Enqueue(t.Context(), pair[0]); err != nil {
@@ -111,7 +113,7 @@ func TestANarrationIsNotQueuedOverItself(t *testing.T) {
 			t.Fatalf("Enqueue: %v", err)
 		}
 		if n := jobCount(t, q, pair[0]); n != 2 {
-			t.Errorf("%d %s jobs for two generations, want 2", n, pair[0].Kind())
+			t.Errorf("%d %s jobs for two different asks, want 2", n, pair[0].Kind())
 		}
 	}
 }

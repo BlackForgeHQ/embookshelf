@@ -1,6 +1,6 @@
 import type { QueryKey } from "@tanstack/react-query"
 
-import { annotationsQueryKey } from "./annotations"
+import { annotationsQueryKey, recentAnnotationsQueryKey } from "./annotations"
 import { bookAudiobookQueryKey } from "./audiobooks"
 import {
   bookDetailsQueryKey,
@@ -40,6 +40,8 @@ export const bookChanged = (id: string): Reads => [
   shelvesQueryKey,
   statsQueryKey,
   searchesQueryKey,
+  // The Notebook shows each note under its book.
+  recentAnnotationsQueryKey,
 ]
 
 /** Books or libraries came or went. */

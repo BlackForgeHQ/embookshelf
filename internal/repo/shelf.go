@@ -420,6 +420,12 @@ func compilePredicate(p model.ShelfPredicate, arg int) (string, []any, error) {
 	return "", nil, fmt.Errorf("%w: unknown field %q", model.ErrInvalidRule, p.Field)
 }
 
+// likeText escapes what somebody typed so that LIKE and ILIKE look for
+// those characters: %, _ and \ are pattern syntax there.
+func likeText(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
 func compileStringPredicate(column string, p model.ShelfPredicate, arg int) (string, []any, error) {
 	v, ok := p.Value.(string)
 	if !ok {
@@ -431,9 +437,9 @@ func compileStringPredicate(column string, p model.ShelfPredicate, arg int) (str
 	case model.OpNe:
 		return fmt.Sprintf("%s <> $%d", column, arg), []any{v}, nil
 	case model.OpContains:
-		return fmt.Sprintf("%s ILIKE $%d", column, arg), []any{"%" + v + "%"}, nil
+		return fmt.Sprintf("%s ILIKE $%d", column, arg), []any{"%" + likeText(v) + "%"}, nil
 	case model.OpStartsWith:
-		return fmt.Sprintf("%s ILIKE $%d", column, arg), []any{v + "%"}, nil
+		return fmt.Sprintf("%s ILIKE $%d", column, arg), []any{likeText(v) + "%"}, nil
 	}
 	return "", nil, fmt.Errorf("%w: op %q not valid for %q", model.ErrInvalidRule, p.Op, p.Field)
 }
@@ -604,7 +610,7 @@ func (r *ShelfRepo) SearchSuggest(ctx context.Context, userID, q string, limit i
 		ORDER BY s.name ASC
 		LIMIT $3
 	`
-	rows, err := r.db.SQL.QueryContext(ctx, query, userID, q, limit)
+	rows, err := r.db.SQL.QueryContext(ctx, query, userID, likeText(q), limit)
 	if err != nil {
 		return nil, err
 	}

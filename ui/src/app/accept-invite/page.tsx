@@ -7,7 +7,7 @@ import { toast } from "sonner"
 import type { FormEvent } from "react"
 
 import { AuthShell } from "@/components/AuthShell"
-import { acceptInvite, meQueryKey } from "@/api/auth"
+import { acceptInvite, signedIn } from "@/api/auth"
 import { useApiMutation } from "@/api/mutation"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -29,7 +29,7 @@ export default function AcceptInvitePage() {
   const acceptMut = useApiMutation(acceptInvite, {
     successToast: "Welcome aboard.",
     onSuccess: (user) => {
-      queryClient.setQueryData(meQueryKey, user)
+      signedIn(queryClient, user)
       router.replace(paths.home)
     },
     errorToast: (err) => err.message || "Could not accept invite.",

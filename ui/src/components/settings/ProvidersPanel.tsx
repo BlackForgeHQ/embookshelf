@@ -52,8 +52,7 @@ export function ProvidersPanel() {
   const isLoading = providersQuery.isLoading
 
   // Sorted view for chain-order display. Ranked providers sit on top,
-  // unranked fall back to catalog order. Up/Down arrows swap priorities
-  // within the ranked portion.
+  // unranked fall back to catalog order.
   const ordered = [...providers].sort((a, b) => {
     const ap = a.priority
     const bp = b.priority
@@ -63,16 +62,25 @@ export function ProvidersPanel() {
     return 0
   })
 
-  const swapPriority = (idx: number, dir: -1 | 1) => {
-    const target = idx + dir
-    if (target < 0 || target >= ordered.length) return
+  // Every provider whose place is not already its rank gets one: trading two
+  // ranks moves nothing when they are tied or missing. After the first move
+  // that is just the two that traded. One at a time, because each answer
+  // replaces the whole list.
+  const move = async (idx: number, dir: -1 | 1) => {
     const a = ordered[idx]
-    const b = ordered[target]
+    const b = ordered[idx + dir]
     if (!a || !b) return
-    const aPrio = a.priority ?? idx
-    const bPrio = b.priority ?? target
-    patchMut.mutate({ id: a.id, patch: { priority: bPrio } })
-    patchMut.mutate({ id: b.id, patch: { priority: aPrio } })
+    const next = [...ordered]
+    next[idx] = b
+    next[idx + dir] = a
+    try {
+      for (const [priority, p] of next.entries()) {
+        if (p.priority !== priority)
+          await patchMut.mutateAsync({ id: p.id, patch: { priority } })
+      }
+    } catch {
+      // patchMut has said so already.
+    }
   }
 
   return (
@@ -152,8 +160,8 @@ export function ProvidersPanel() {
                   }
                 )
               }
-              onMoveUp={() => swapPriority(idx, -1)}
-              onMoveDown={() => swapPriority(idx, 1)}
+              onMoveUp={() => void move(idx, -1)}
+              onMoveDown={() => void move(idx, 1)}
             />
           ))}
       </div>

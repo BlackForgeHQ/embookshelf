@@ -178,6 +178,21 @@ describe("shared-shelf handlers", () => {
     expect(navigateSpy).toHaveBeenCalledWith("/library", undefined)
   })
 
+  // They stopped sharing it, and the sidebar takes them to its new address.
+  it("leaves the shelf's own owner where they are", () => {
+    const shelf = { slug: "public:top-picks", ownerName: "" }
+    queryClient.setQueryData(["shelves"], { shelves: [shelf], unshelvedCount: 0 })
+    navigateTo("/library", { shelf: shelf.slug })
+    renderHook(() => useRealtime(), { wrapper })
+
+    act(() => {
+      onlySource().emit("shelf.public.removed", JSON.stringify({ slug: shelf.slug }))
+    })
+
+    expect(toastInfo).not.toHaveBeenCalled()
+    expect(navigateSpy).not.toHaveBeenCalled()
+  })
+
   it("does not redirect a viewer who has navigated away from that shelf", () => {
     navigateTo("/library", { shelf: "public:top-picks" })
     renderHook(() => useRealtime(), { wrapper })

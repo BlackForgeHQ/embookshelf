@@ -20,7 +20,7 @@ import (
 // depends on this package for Narratable and ErrNotNarratable, so the
 // policy sits with the rest of it.
 //
-// The only place fileproc.SegmentOptions is constructed. The planner
+// SegmentOptions is constructed in this file only. The planner
 // splits the book to price and store it; every segment job splits it
 // again hours later, because the EPUB stays the single source of truth
 // for what a character range contains. Two call sites each carrying their
@@ -31,6 +31,34 @@ func SegmentBook(ctx context.Context, src storage.Source, maxChars int) ([]filep
 	return fileproc.ExtractEPUBSegments(ctx, src, fileproc.SegmentOptions{
 		MaxChars: resolveSegmentChars(maxChars),
 	})
+}
+
+// PlannedText re-reads the book and returns the prose of the segment `want`
+// describes, split at the cap its run was planned at.
+//
+// ponytail: the second reading is for runs planned back when a tag inside a
+// word put a space there. Every offset after the first such tag
+// has moved since, and without it an upgrade would fail a half-paid run as
+// "the source file changed". Delete it, and GapAtEveryTag, once no such run
+// can be left.
+func PlannedText(ctx context.Context, src storage.Source, maxChars int, want model.AudiobookSegment) (string, error) {
+	segs, err := SegmentBook(ctx, src, maxChars)
+	if err != nil {
+		return "", err
+	}
+	text, err := SegmentTextAt(segs, want)
+	if err == nil {
+		return text, nil
+	}
+	old, oldErr := fileproc.ExtractEPUBSegments(ctx, src, fileproc.SegmentOptions{
+		MaxChars: resolveSegmentChars(maxChars), GapAtEveryTag: true,
+	})
+	if oldErr == nil {
+		if text, oldErr := SegmentTextAt(old, want); oldErr == nil {
+			return text, nil
+		}
+	}
+	return "", err
 }
 
 // SegmentTextAt returns the prose of the segment `want` describes,
