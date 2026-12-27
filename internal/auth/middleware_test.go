@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -287,7 +286,7 @@ func TestCSRFGuardWildcardAllowsAny(t *testing.T) {
 func TestSetSessionCookie(t *testing.T) {
 	r := gin.New()
 	r.GET("/", func(c *gin.Context) {
-		SetSessionCookie(c, "sess-123", time.Hour, true)
+		SetSessionCookie(c, "sess-123", true)
 		c.Status(http.StatusOK)
 	})
 
@@ -298,7 +297,7 @@ func TestSetSessionCookie(t *testing.T) {
 	for _, want := range []string{
 		SessionCookieName + "=sess-123",
 		"Path=/",
-		"Max-Age=3600",
+		"Max-Age=31536000",
 		"HttpOnly",
 		"Secure",
 		"SameSite=Lax",

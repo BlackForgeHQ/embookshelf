@@ -106,7 +106,7 @@ func (h *Hardcover) Search(ctx context.Context, q Query) ([]Match, error) {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := h.Client.Do(req)
+	resp, err := do(h.Client, req)
 	if err != nil {
 		return nil, err
 	}

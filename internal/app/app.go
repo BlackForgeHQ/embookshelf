@@ -278,7 +278,10 @@ func (a *App) Start(ctx context.Context) error {
 	// Missing-files purge sweeper: deletes files rows whose missing_since
 	// is older than 24h. Runs hourly until the application shuts down.
 	a.goBackground("missing purge", func(ctx context.Context) {
-		task.LoopMissingPurge(ctx, a.r.file, time.Hour)
+		task.LoopMissingPurge(ctx, task.MissingPurgeDeps{
+			Files:    a.r.file,
+			LibStore: a.s.libStore,
+		}, time.Hour)
 	})
 
 	// Orphaned-keys sweeper: drains pending_orphans rows whose grace

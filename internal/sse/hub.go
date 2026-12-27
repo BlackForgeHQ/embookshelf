@@ -27,9 +27,9 @@ type subscription struct {
 	ch     chan Event
 }
 
-// Hub is a concurrency-safe fan-out. Subscribers get a buffered channel that
-// drops old events rather than blocking publishers (so a slow client can't
-// jam the background pipeline).
+// Hub is a concurrency-safe fan-out. Subscribers get a buffered channel; one
+// that lets it fill up is cut off rather than waited for (so a slow client
+// can't jam the background pipeline) or left with a gap it does not know of.
 type Hub struct {
 	mu   sync.Mutex
 	subs map[int]subscription
@@ -41,7 +41,8 @@ func NewHub() *Hub {
 }
 
 // Subscribe registers a listener belonging to userID. The returned cancel
-// func removes the subscription and closes the channel.
+// func removes the subscription and closes the channel. So does falling a
+// whole buffer behind: the browser then reconnects, and reloads what it shows.
 //
 // userID is required for routing: an event whose Audience names a user is
 // delivered only to that user's subscriptions. One user may hold several
@@ -74,8 +75,8 @@ func (h *Hub) Subscribe(userID string, buffer int) (<-chan Event, func()) {
 // recipient together in the catalog rather than at each call site, which is
 // what let kindle.sent drift out of the client's vocabulary unnoticed.
 //
-// Delivery is non-blocking — a subscriber whose buffer is full misses this
-// event rather than stalling the publisher. An error means the payload
+// Delivery is non-blocking — a subscriber whose buffer is full is cut off
+// rather than stalling the publisher. An error means the payload
 // could not be serialized; nothing was delivered.
 func (h *Hub) Publish(p Payload) error {
 	data, err := json.Marshal(p)
@@ -88,20 +89,20 @@ func (h *Hub) Publish(p Payload) error {
 
 // deliver fans an event out to the subscriptions its audience selects.
 func (h *Hub) deliver(aud Audience, ev Event) {
+	// Under the lock throughout: a subscription cancelled in between would
+	// have its channel closed under the send. No send waits, so nor does
+	// anybody else for long.
 	h.mu.Lock()
-	targets := make([]chan Event, 0, len(h.subs))
-	for _, sub := range h.subs {
+	defer h.mu.Unlock()
+	for id, sub := range h.subs {
 		if aud.UserID != "" && sub.userID != aud.UserID {
 			continue
 		}
-		targets = append(targets, sub.ch)
-	}
-	h.mu.Unlock()
-
-	for _, ch := range targets {
 		select {
-		case ch <- ev:
+		case sub.ch <- ev:
 		default:
+			delete(h.subs, id)
+			close(sub.ch)
 		}
 	}
 }

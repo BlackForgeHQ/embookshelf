@@ -172,8 +172,8 @@ included. Tiered by role:
   - `s3/` — AWS SDK v2 implementation with presign + iter helpers.
   - `storagetest/` — shared conformance tests both backends pass.
 - `storageloader/` — Boot-time helper that reads `storage_backends`
-  rows and returns a `storage.Resolver` (per-library lookup; first
-  row is the default).
+  rows and returns a `storage.Resolver` (per-library lookup; no
+  backend row means the local filesystem).
 - `coverstore/` — Filesystem store for extracted/imported cover
   images, written under `${DATA_PATH}/covers/`. Hashed dedup
   (SHA-256) since migration `000027`.
@@ -508,9 +508,11 @@ The **SSE hub** (`internal/sse/`) broadcasts per-item updates.
 The [`/events` handler](../internal/handler/events.go) subscribes
 each connected browser to the hub, sends a 25-second heartbeat
 (`: ping`) to defeat idle proxy timeouts, and tears down on client
-disconnect. The React side (`useRealtime`) opens a single
-`EventSource` inside the authed layout and dispatches each named
-event into react-query cache invalidations — see §5.7.
+disconnect. A client that falls a whole buffer behind is disconnected
+rather than left with a gap it cannot see. The React side
+(`useRealtime`) opens a single `EventSource` above every page and
+dispatches each named event into react-query cache invalidations —
+see §5.7.
 
 Job progress lives on the domain row itself
 (`bookdrop_items.state` / `progress` / `error_msg`); a generic
@@ -550,11 +552,15 @@ unification.
   the password (bcrypt) and inserts a row into `sessions`. The session
   id (random UUID) rides in an `HttpOnly; SameSite=Lax` cookie. Every
   `/api/v1/*` request gated by `auth.RequireAuth` runs a single atomic
-  `UPDATE sessions SET last_used_at = now() WHERE id=$1 AND expires_at > now() RETURNING ...`
-  — sliding-window session in one query. 7-day TTL, slid forward on
-  every request. `POST /api/v1/auth/logout` destroys the row + clears
+  `UPDATE sessions SET last_used_at = now(), expires_at = … WHERE id=$1 AND expires_at > now() RETURNING ...`
+  — sliding-window session in one query. It ends 7 days after its last
+  use; `expires_at` is moved at most once a day, being indexed. The
+  cookie lasts a year and decides nothing. `POST /api/v1/auth/logout` destroys the row + clears
   the cookie. `GET /api/v1/me` returns the current user for the SPA's
-  auth gate. Expired sessions are purged opportunistically at boot.
+  auth gate (`<SignedIn>`, around both the app shell and the reader). A
+  401 from any endpoint means nobody is signed in and closes the gate
+  under an open page; no endpoint answers 401 for anything else, except
+  a failed login. Expired sessions are purged opportunistically at boot.
 - **Basic Auth for OPDS** *(built)* — `/opds/*` uses HTTP Basic via
   `auth.BasicAuth`. E-reader apps don't maintain session cookies, so
   credentials are verified against the `users` table per request
@@ -627,8 +633,9 @@ Per-library mapping. A library row holds `kind` (local|s3) +
 `backend_id` + `root` (`storage_v2`, migration `000025`). At boot
 `storageloader.LoadStorageBackends` reads `storage_backends` and
 returns a `storage.Resolver` so each request can route to the right
-backend by library. The first row also serves as the default for
-legacy single-library installs that predate `storage_v2`.
+backend by library. A library with no `backend_id` is on the local
+filesystem. A backend created after boot is read from the table the
+first time it is asked for.
 
 **Capabilities** are advertised via a bitset (`CapPresign`,
 `CapStorageClass`, `CapVersioning`, `CapNotify`, `CapConditional`,
@@ -973,15 +980,18 @@ the shell boundary; it used to write its own indexing into the token,
 so `page:7` meant p.8 in the reader chrome and p.7 everywhere else.
 
 [`read.$id.tsx`](../ui/src/routes/read.$id.tsx) dispatches to the
-right component by `book.format`, debounces progress writes by
-600 ms, and flushes any pending tick via a raw `fetch` inside the
-cleanup effect so a short reading session still records progress.
+right component by `book.format`. `useReadingSession` debounces the
+progress writes and makes the last one on the way out. One the server
+does not take is held in `localStorage` per user and book, and sent
+again, with its age, before the app next opens for that user; the
+server drops it if the book has moved on since.
 
 ### 5.7 Realtime (SSE)
 
-[`useRealtime`](../ui/src/api/realtime.ts) is mounted once inside the
-authed layout (`_app.tsx`). It opens a single
-`EventSource('/events', { withCredentials: true })` per session — the
+[`useRealtime`](../ui/src/api/realtime.ts) is mounted once, in
+`app/providers.tsx`, above the app shell and the reader both. While
+somebody is signed in it holds a single
+`EventSource('/events', { withCredentials: true })` — the
 browser reuses the same cookie that the JSON API calls carry, so no
 separate handshake is needed.
 
@@ -992,19 +1002,20 @@ what happened — books came or went, a shelf changed, a narration landed —
 and [`api/facts.ts`](../ui/src/api/facts.ts) says which reads show it, the
 same as for a mutation.
 
-The native `EventSource` handles reconnection + exponential backoff
-automatically; the hook only wires teardown (`removeEventListener` +
-`es.close()`) on unmount. A future slice could add a connection-status
-indicator for cases where the reverse proxy severs the stream with no
-retry budget left.
+The native `EventSource` reconnects a dropped stream by itself, but
+gives up for good on an answer that is not a stream: a proxy's 502
+while the server restarts, or a 401. The hook then opens a new one
+every five seconds and re-asks `/me`, which ends it if the session is
+over. The server keeps no history to replay, so every time the stream
+comes back all queries are invalidated: what is on screen reloads, the
+rest when it is next shown.
 
 One connection per session means the subscribing effect must run once,
 so nothing that changes during a session may enter its dependency
 array. The two shared-shelf handlers do need the current route — they
 redirect a viewer sitting on a shelf that was just un-published — and
-they read it at *event* time from `useRouter().state.location`, a live
-getter on a router instance whose identity never changes. Subscribing
-to the location with `useRouterState` instead would put a
+they read it at *event* time from `window.location`. Subscribing
+to the location with `usePathname` instead would put a
 navigation-scoped value in the deps and reopen the stream on every
 route change.
 
@@ -1187,7 +1198,7 @@ first successful match** rather than merging:
 1. Hardcover (richest structured data when keyed)
 2. Google Books
 3. Open Library
-4. Amazon (cover + minimal metadata)
+4. Amazon (a guessed cover address, which never ends the walk)
 5. Goodreads / DuckDuckGo (last-resort fallbacks)
 
 The chain stops on the first non-empty result — different from the
@@ -1322,7 +1333,7 @@ shape, not the index. Auth column: **Public** = no gate, **Session**
 | Books | Session | `GET PATCH DELETE /books/:id`, `GET /books`, `GET /books/:id/cover`, `GET /books/:id/file`, `GET /books/:id/pages`, `GET /books/:id/pages/:n`, `POST /books/:id/progress`, `POST DELETE /books/:id/shelves/:slug`, `POST /books/:id/send/:deviceId` |
 | Shelves | Session | `GET POST /shelves`, `PATCH DELETE /shelves/:slug` |
 | BookDrop | Session | `GET /bookdrop`, `GET /bookdrop/:id/cover`, `POST /bookdrop/upload`, `DELETE /bookdrop/processed`, `POST /bookdrop/:id/approve`, `POST /bookdrop/:id/reject` |
-| Enrichment | Session | `GET /books/:id/enrich`, `GET /books/:id/enrich/stream` (SSE), `PUT /books/:id/metadata`, `PUT /books/:id/metadata/locks`, `POST /books/metadata/isbn-lookup`, `POST /books/:id/cover-from-url` |
+| Enrichment | Session | `GET /books/:id/enrich`, `GET /books/:id/enrich/stream` (SSE), `PUT /books/:id/metadata`, `POST /books/:id/metadata/preview` (what that PUT would change), `PUT /books/:id/metadata/locks`, `POST /books/metadata/isbn-lookup`, `POST /books/:id/cover-from-url` |
 | Stats | Session | `GET /stats`, `GET /stats/reading` |
 | Devices | Session | `GET POST /devices`, `DELETE /devices/:id` |
 | Annotations | Session | `GET /annotations` (recent), `GET POST /books/:id/annotations`, `PATCH DELETE /annotations/:id` |
@@ -1448,8 +1459,8 @@ Documented here so nobody "simplifies" them away (ADR-0037):
 | Authentication | **Built** | Local session cookies + OPDS Basic Auth + OIDC/SSO (multi-provider via `user_identities`, ADR-0007). Remote Auth deferred. See §4.5. |
 | Authorization | **Built** | Gin middleware guards route groups (`RequireAuth`, `RequireRole`); admin-only gate on `/api/v1/settings/*`. Per-book ACL is a single-tenant model today — every user can see every book; multi-tenant content restrictions deferred. |
 | Password storage | **Built** | `golang.org/x/crypto/bcrypt`, min 8 chars. Seed admin hash generated via `pgcrypto.crypt(... gen_salt('bf'))` — same bcrypt format Go consumes. |
-| Session management | **Built** | Server-side `sessions` table, 7-day TTL, slid forward in one atomic `UPDATE ... RETURNING`. Logout deletes the row. Opportunistic purge of expired sessions at boot. |
-| User approval | **Built** | First-login OIDC users land in `user_approval_status=pending`; admins approve/deny via `/api/v1/settings/users/:id/approve\|deny` before the user can access the app (`/login/pending` route). |
+| Session management | **Built** | Server-side `sessions` table, 7-day TTL, slid forward by use in one atomic `UPDATE ... RETURNING`. Logout deletes the row. Opportunistic purge of expired sessions at boot. |
+| User approval | **Built** | First-login OIDC users land in `user_approval_status=pending`; admins approve/deny via `/api/v1/settings/users/:id/approve\|deny` before the user can access the app (`/login/pending` route). Denying an active user signs them out everywhere. |
 | Secrets at rest | **Built** | Provider API keys + cookies + OIDC client secrets encrypted with AES-256-GCM under `EMBOOKSHELF_SECRET_KEY` (ADR-0010). Plaintext storage allowed in dev (no key set) but logs a warning at boot. |
 | CORS | **Built** | `gin-contrib/cors`, allowed origins via `ALLOWED_ORIGINS` env var. **Presign mode for book delivery additionally requires bucket-side CORS** — without it cross-origin redirects from the SPA's `fetch`/XHR fail. |
 | CSRF | **Built** | Origin/Referer match against `Host` on every non-safe method (`auth.CSRFGuard`) paired with `SameSite=Lax` cookies. Per-form tokens not needed — all state-changing requests are same-origin. |

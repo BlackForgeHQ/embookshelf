@@ -3,7 +3,6 @@
 package service
 
 import (
-	"context"
 	"reflect"
 	"testing"
 
@@ -64,7 +63,7 @@ func applyWithLocks(t *testing.T, m provider.Match, locked ...model.LockField) m
 	for _, f := range locked {
 		book.Locks.Set(f, true)
 	}
-	out, err := svc.ApplyMatch(context.Background(), book, m, ApplyOptions{}, TriggerManualEdit)
+	out, err := applyTo(svc, book, m, ApplyOptions{}, TriggerManualEdit)
 	if err != nil {
 		t.Fatalf("ApplyMatch: %v", err)
 	}
@@ -128,7 +127,7 @@ func TestApplyMatchCoverLockNamed(t *testing.T) {
 	book.ID = "b1"
 	book.Locks.Set(model.LockCover, true)
 
-	if _, err := svc.ApplyMatch(context.Background(), book, m,
+	if _, err := applyTo(svc, book, m,
 		ApplyOptions{ApplyCover: true}, TriggerManualEdit); err != nil {
 		t.Fatalf("ApplyMatch: %v", err)
 	}
@@ -154,5 +153,60 @@ func TestEnrichLockBucketsAreDisjoint(t *testing.T) {
 		if _, ok := model.ParseLockField(string(f)); !ok {
 			t.Errorf("enrichSideEffect names %q, which is not a declared lock field", f)
 		}
+	}
+}
+
+// What the reviewer is shown is what the write then does, whichever field is
+// locked and whichever ISBN the match carries.
+func TestPreviewMatchIsWhatApplyWrites(t *testing.T) {
+	stored := model.Book{
+		ID: "b1", Title: "Old", Author: "Old", Description: "Old", Publisher: "Old",
+		Series: "Old", Language: "en", Year: 1950, ISBN: "9780441172719",
+		ISBN10: "0441172717", Genres: []string{"Old"}, HasCover: true,
+	}
+	opts := ApplyOptions{ApplyCover: true}
+
+	for _, lock := range append([]model.LockSpec{{}}, model.LockSpecs...) {
+		shownLocked := false
+		for _, m := range lockProbeMatches() {
+			m.CoverURL = "https://books.google.com/books/content?id=x"
+			book := stored
+			book.Locks.Set(lock.Field, true)
+
+			changes := map[string]MatchChange{}
+			for _, c := range PreviewMatch(book, m, opts) {
+				changes[c.Field] = c
+				shownLocked = shownLocked || c.Locked
+			}
+
+			svc, _ := applyHarness(t)
+			written, err := applyTo(svc, book, m, ApplyOptions{}, TriggerApplyEnrichment)
+			if err != nil {
+				t.Fatalf("ApplyMatch: %v", err)
+			}
+			for _, f := range matchFields {
+				want := f.value(&book)
+				if c, ok := changes[f.name]; ok && !c.Locked {
+					want = c.Next
+				}
+				if got := f.value(&written); got != want {
+					t.Errorf("lock %q: %s became %q, the preview said %q", lock.Field, f.name, got, want)
+				}
+			}
+			if c, ok := changes["cover"]; !ok || c.Locked != (lock.Field == model.LockCover) {
+				t.Errorf("lock %q: cover = %+v", lock.Field, c)
+			}
+		}
+
+		// Every lock a match can run into is seen by the reviewer.
+		_, unsourced := enrichUnsourced[lock.Field]
+		if want := lock.Field != "" && !unsourced; shownLocked != want {
+			t.Errorf("lock %q: shown as locked = %v, want %v", lock.Field, shownLocked, want)
+		}
+	}
+
+	same := provider.Match{Title: "Old", Year: 1950, ISBN: "0441172717"}
+	if got := PreviewMatch(stored, same, opts); len(got) != 0 {
+		t.Errorf("a match that says what the book says changes %+v", got)
 	}
 }

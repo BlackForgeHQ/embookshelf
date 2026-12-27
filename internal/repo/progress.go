@@ -66,10 +66,14 @@ const audioLocatorPrefix = "time:"
 // the library card shows. Until the alignment map bridges the two
 // (ADR-0025 §3, ADR-0029 §4), the most recent activity is the best
 // answer available.
-func (r *ProgressRepo) Set(ctx context.Context, userID, bookID string, progress int, locator string) error {
+//
+// age is how long ago the reader was there. A position that could not be
+// saved at the time arrives late, and one that is older than what the book
+// has by now is dropped.
+func (r *ProgressRepo) Set(ctx context.Context, userID, bookID string, progress int, locator string, age time.Duration) error {
 	const q = `
 		INSERT INTO user_book_progress (user_id, book_id, progress, resume_cfi, resume_audio, last_read_at)
-		VALUES ($1, $2, $3, $4, $5, now())
+		VALUES ($1, $2, $3, $4, $5, now() - make_interval(secs => $6))
 		ON CONFLICT (user_id, book_id) DO UPDATE
 		  SET progress     = EXCLUDED.progress,
 		      resume_cfi   = CASE WHEN EXCLUDED.resume_cfi <> ''
@@ -78,7 +82,8 @@ func (r *ProgressRepo) Set(ctx context.Context, userID, bookID string, progress 
 		      resume_audio = CASE WHEN EXCLUDED.resume_audio <> ''
 		                          THEN EXCLUDED.resume_audio
 		                          ELSE user_book_progress.resume_audio END,
-		      last_read_at = now()
+		      last_read_at = EXCLUDED.last_read_at
+		  WHERE $6 = 0 OR user_book_progress.last_read_at <= EXCLUDED.last_read_at
 	`
 	var text, audio string
 	if strings.HasPrefix(locator, audioLocatorPrefix) {
@@ -86,7 +91,7 @@ func (r *ProgressRepo) Set(ctx context.Context, userID, bookID string, progress 
 	} else {
 		text = locator
 	}
-	_, err := r.db.SQL.ExecContext(ctx, q, userID, bookID, progress, text, audio)
+	_, err := r.db.SQL.ExecContext(ctx, q, userID, bookID, progress, text, audio, max(age, 0).Seconds())
 	return err
 }
 

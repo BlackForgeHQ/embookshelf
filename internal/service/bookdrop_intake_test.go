@@ -282,6 +282,26 @@ func TestStagedTitleDropsTheUploadStamp(t *testing.T) {
 	}
 }
 
+// The name is the client's, in any alphabet and at any length.
+func TestBookDropAcceptKeepsTheNameItWasGiven(t *testing.T) {
+	stagedAs := func(name string) string {
+		h := newIntakeHarness(t)
+		if _, err := h.svc.Accept(context.Background(), name, strings.NewReader("x")); err != nil {
+			t.Fatalf("Accept(%q): %v", name, err)
+		}
+		return StagedTitle(h.inserter.sole(t).path)
+	}
+	if got := stagedAs("Война и мир.pdf"); got != "Война и мир" {
+		t.Errorf("staged as %q, want the name it had", got)
+	}
+	// 250 letters, 500 bytes: more than a file name holds. The odd "a" puts
+	// the cut in the middle of a letter.
+	long := "a" + strings.Repeat("ы", 249)
+	if got := stagedAs(long + ".epub"); got != long[:199] {
+		t.Errorf("staged as %q, want its first 199 bytes", got)
+	}
+}
+
 func TestBookDropAcceptRejectsUnsupported(t *testing.T) {
 	h := newIntakeHarness(t)
 	if _, err := h.svc.Accept(context.Background(), "notes.txt", strings.NewReader("x")); !errors.Is(err, ErrUnsupportedFormat) {

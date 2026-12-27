@@ -2,7 +2,7 @@
 // ui/src/api/__tests__/realtime.test.tsx
 import type { ReactNode } from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, renderHook } from "@testing-library/react"
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 // --- Router double -----------------------------------------------------
@@ -42,10 +42,13 @@ vi.mock("sonner", () => ({
 // about how many times the constructor ran, not about what it delivered.
 class FakeEventSource {
   static instances: Array<FakeEventSource> = []
+  static CLOSED = 2
 
+  readyState = 0
+  onopen: (() => void) | null = null
   readonly listeners = new Map<string, Set<EventListener>>()
   closed = false
-  onerror: ((e: Event) => void) | null = null
+  onerror: (() => void) | null = null
 
   constructor(
     readonly url: string,
@@ -58,10 +61,6 @@ class FakeEventSource {
     const set = this.listeners.get(name) ?? new Set<EventListener>()
     set.add(listener)
     this.listeners.set(name, set)
-  }
-
-  removeEventListener(name: string, listener: EventListener) {
-    this.listeners.get(name)?.delete(listener)
   }
 
   close() {
@@ -98,6 +97,7 @@ beforeEach(() => {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
+  queryClient.setQueryData(["me"], { id: "u1" })
   FakeEventSource.instances = []
   navigateSpy.mockReset()
   toastInfo.mockReset()
@@ -108,6 +108,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  cleanup()
   vi.unstubAllGlobals()
 })
 
@@ -143,15 +144,74 @@ describe("connection lifetime", () => {
     expect([...es.listeners.keys()]).toHaveLength(9)
   })
 
-  it("closes the connection and detaches listeners on unmount", () => {
-    const { unmount } = renderHook(() => useRealtime(), { wrapper })
-    const es = onlySource()
-    unmount()
+  it("lasts as long as somebody is signed in", async () => {
+    queryClient.setQueryData(["me"], null)
+    renderHook(() => useRealtime(), { wrapper })
+    expect(FakeEventSource.instances).toHaveLength(0)
 
-    expect(es.closed).toBe(true)
-    for (const set of es.listeners.values()) {
-      expect(set.size).toBe(0)
-    }
+    queryClient.setQueryData(["me"], { id: "u1" })
+    const es = await waitFor(onlySource)
+    queryClient.setQueryData(["me"], null)
+    await waitFor(() => expect(es.closed).toBe(true))
+  })
+
+  it("closes the connection on unmount", () => {
+    const { unmount } = renderHook(() => useRealtime(), { wrapper })
+    unmount()
+    expect(onlySource().closed).toBe(true)
+  })
+})
+
+// The server restarted, or the laptop slept. The stream came back, or did
+// not, and either way nobody was told what had happened in between.
+describe("a stream that dropped", () => {
+  const queueReloads = () => queryClient.getQueryState(["bookdrop"])?.isInvalidated
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    queryClient.setQueryData(["bookdrop"], [])
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("reloads once the browser has it back", () => {
+    renderHook(() => useRealtime(), { wrapper })
+    const es = onlySource()
+    act(() => es.onopen?.())
+    expect(queueReloads()).toBe(false)
+
+    act(() => es.onerror?.())
+    expect(queueReloads()).toBe(false)
+    act(() => es.onopen?.())
+    expect(queueReloads()).toBe(true)
+    onlySource()
+  })
+
+  it("is opened again when the browser gives up, until it opens", () => {
+    const { unmount } = renderHook(() => useRealtime(), { wrapper })
+    const giveUp = (es: FakeEventSource) =>
+      act(() => {
+        es.readyState = FakeEventSource.CLOSED
+        es.onerror?.()
+      })
+
+    giveUp(onlySource())
+    act(() => void vi.advanceTimersByTime(5000))
+    expect(FakeEventSource.instances).toHaveLength(2)
+    giveUp(FakeEventSource.instances[1]!)
+    act(() => void vi.advanceTimersByTime(5000))
+
+    const third = FakeEventSource.instances[2]!
+    act(() => third.onopen?.())
+    expect(queueReloads()).toBe(true)
+    act(() => third.emit("kindle.sent", "{}"))
+    expect(toastSuccess).toHaveBeenCalledOnce()
+
+    giveUp(third)
+    unmount()
+    act(() => void vi.advanceTimersByTime(5000))
+    expect(FakeEventSource.instances).toHaveLength(3)
   })
 })
 

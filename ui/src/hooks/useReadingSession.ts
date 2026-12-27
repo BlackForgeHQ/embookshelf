@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 
+import type { AuthUser } from "@/api/auth"
 import type { BookDetail } from "@/api/books"
+import type { ApiError } from "@/api/client"
 import type { Locator } from "@/lib/locator"
+import { meQueryKey } from "@/api/auth"
 import { bookQueryKey, updateProgress } from "@/api/books"
 import { bookChanged } from "@/api/facts"
+import { dropPosition, holdPosition, worthHolding } from "@/lib/heldPositions"
 import { encodeLocator } from "@/lib/locator"
 import { renditionForLocator, resumeFieldFor } from "@/lib/resume"
 import { paths } from "@/lib/routes"
@@ -99,6 +103,9 @@ const MAX_HOLD_MS = 20_000
  *   - **backgrounding** — visibilitychange and pagehide
  *   - **unmount** — the backstop, which fires mid-teardown and is why
  *     exit does not rely on it
+ *
+ * A write the server did not take is held in the browser and sent again when
+ * the reader next signs in or opens the app (`heldPositions`).
  */
 export function useReadingSession<TAt extends Locator>({
   bookId,
@@ -146,6 +153,12 @@ export function useReadingSession<TAt extends Locator>({
     }
   }, [])
 
+  // Whose sitting this is. Kept, because when a write is refused for want of
+  // a session the app has already forgotten who was signed in.
+  const [userId] = useState(
+    () => queryClient.getQueryData<AuthUser | null>(meQueryKey)?.id
+  )
+
   // Whether the reader is still on screen when a write lands.
   const mountedRef = useRef(false)
 
@@ -174,7 +187,13 @@ export function useReadingSession<TAt extends Locator>({
           [resumeFieldFor(renditionForLocator(at))]: token,
         }
     )
+    const sentAt = Date.now()
+    const refused = (err: ApiError) => {
+      if (userId && worthHolding(err))
+        holdPosition(userId, id, { progress, token, at: sentAt })
+    }
     void updateProgress(id, progress, token).then(() => {
+      if (userId) dropPosition(userId, id, sentAt)
       // Everything else that shows how far a book is read, and the book
       // itself, for a page that reloaded it while the write was on its way.
       // Only marked while the book is being read, or every page turn would
@@ -182,8 +201,8 @@ export function useReadingSession<TAt extends Locator>({
       const refetchType = mountedRef.current ? "none" : "active"
       for (const queryKey of bookChanged(id))
         void queryClient.invalidateQueries({ queryKey, refetchType })
-    })
-  }, [cancelCeiling, cancelTimer, queryClient])
+    }, refused)
+  }, [cancelCeiling, cancelTimer, queryClient, userId])
 
   /** The renderer has the book and can show it. */
   const opened = useCallback(() => setPhase("open"), [])

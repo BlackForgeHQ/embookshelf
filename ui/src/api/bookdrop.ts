@@ -1,4 +1,4 @@
-import { api } from "./client"
+import { api, noteStatus } from "./client"
 import { collectionChanged } from "./facts"
 import { defineMutation } from "./mutation"
 import { defineQuery } from "./query"
@@ -272,13 +272,9 @@ export function uploadBookDrop(
 ): Promise<Array<BookDropUploadResult>> {
   return new Promise((resolve, reject) => {
     const form = new FormData()
-    for (const f of files) {
-      const safeName = f.name
-        .normalize("NFKD")
-        .replace(/[^\x20-\x7E]/g, "_")
-        .replace(/["\r\n\\]/g, "_")
-      form.append("files", f, safeName)
-    }
+    // Under its own name: a book that carries no title is called after its
+    // file. Composed, because macOS hands out decomposed names.
+    for (const f of files) form.append("files", f, f.name.normalize("NFC"))
 
     const xhr = new XMLHttpRequest()
     xhr.open("POST", "/api/v1/bookdrop/upload")
@@ -293,6 +289,7 @@ export function uploadBookDrop(
 
     xhr.onerror = () => reject({ status: 0, message: "network error" })
     xhr.onload = () => {
+      noteStatus(xhr.status)
       const body = xhr.response as {
         results?: Array<BookDropUploadResult>
         error?: string
@@ -336,6 +333,7 @@ export async function putBookDropCover(id: string, blob: Blob): Promise<void> {
     headers: { "content-type": blob.type || "image/jpeg" },
     credentials: "include",
   })
+  noteStatus(res.status)
   if (res.status === 409) return
   if (!res.ok) {
     throw new Error(`putBookDropCover ${res.status}`)

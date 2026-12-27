@@ -15,6 +15,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 )
@@ -114,11 +115,27 @@ type MoveResult struct {
 	Reclaim []string
 }
 
+// UnreadError ends a List that could not look inside some of its folders.
+// Every object outside them has been yielded.
+type UnreadError struct {
+	// Keys are the folders, in the shape List yields keys.
+	Keys []string
+	// Err is why the first of them could not be read.
+	Err error
+}
+
+func (e *UnreadError) Error() string {
+	return fmt.Sprintf("storage: could not read %q: %v", e.Keys, e.Err)
+}
+
+func (e *UnreadError) Unwrap() error { return e.Err }
+
 // Iterator yields objects from List. Callers must Close it.
 type Iterator interface {
 	// Next returns the next object. Returns io.EOF when the iteration
 	// is exhausted. Returning a non-EOF error invalidates the iterator;
-	// callers should still Close.
+	// callers should still Close. An *UnreadError is the end of a listing
+	// that is complete but for the keys it names.
 	Next(ctx context.Context) (ObjectInfo, error)
 	// Close releases iterator resources. Safe to call multiple times.
 	Close() error

@@ -236,6 +236,8 @@ Examples:
 
 Computed as `filepath.Join(library.Path, *book.FolderPath, "metadata.embookshelf.json")`.
 
+A Book with no folder of its own (loose at the library root, or in a folder it shares with another Book) gets `<basename>.embookshelf.json` beside its file instead (`LibraryHandle.sidecarFor`).
+
 One sidecar per Book regardless of how many files share the folder (epub + companion mp3 + cover.jpg → still one `metadata.embookshelf.json`).
 
 **Pre-existing per-file `<basename>.embookshelf.json` files** (from before the folder-root convention) are read once on next re-scan and overlaid like any other sidecar. Subsequent writes always emit the folder-root file; the per-file legacy sidecars are not rewritten and are left in place until the user removes them.

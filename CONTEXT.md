@@ -71,7 +71,11 @@ The act of attaching an identity to a user. Two ways it happens:
 
 ### Auto-link
 
-Login-time linking gated by the admin flag `AllowLocalAccountLinking`. When an External identity matches no row but its email claim matches a local user, the Provisioner attaches the identity to that user instead of rejecting the login. Status-gated on both auth surfaces: a pending or denied user never auto-links — the outcome is pending/denied, not a session. The flag gates only the first identity (local-password → SSO crossover); a user with at least one identity attaches further providers without it. Relies on the IdP-verified email — GitHub explicitly rejects unverified emails; Google and generic OIDC trust the `email_verified` claim.
+Login-time linking gated by the admin flag `AllowLocalAccountLinking`. When an External identity matches no row but its email claim matches a local user, the Provisioner attaches the identity to that user instead of rejecting the login. Status-gated on both auth surfaces: a pending or denied user never auto-links — the outcome is pending/denied, not a session. The flag gates only the first identity (local-password → SSO crossover); a user with at least one identity attaches further providers without it. Only an email the provider vouches for finds an account (`ExternalIdentity.EmailVerified`): GitHub hands out verified addresses only, the proxy is trusted whole, and Google and generic OIDC must send `email_verified: true` about that very address. A missing claim is not a yes. Anyone else signs in the way they do now and links from the account panel. The refusal looks like any other in the browser; the server log names the reason.
+
+### Account status
+
+`users.status`: **active**, **pending** (created by a first SSO login, awaiting an admin) or **denied**. `model.User.Active()` is the one answer to whether an account may be used, and every way in asks it: password, session, SSO, forward-auth, OPDS Basic auth, API token. Sessions are asked on every request, so denying somebody takes effect at once; it also deletes their sessions, so approving them again starts from a fresh sign-in. The right password on an account that is not active is told so; a wrong one learns nothing.
 
 ### Password reset lifecycle
 
@@ -191,7 +195,7 @@ Stated on `storage.Source` (#343): `ReadAt` carries no context, so every remote 
 
 ### Resolver
 
-`storage.Resolver`; maps a backend id (or library) to its `Storage`. Constructed at boot from `storage_backends` rows.
+`storage.Resolver`; maps a backend id to its `Storage`. Built at boot from `storage_backends` rows; an id created since then is read from the table when it is first asked for, so a new S3 library needs no restart. The empty id is always the local filesystem: a library with no backend row is a local one, and so is the BookDrop staging directory. It is not a "default backend" — reading it as the oldest row sent every local file to the first S3 library's bucket.
 
 ### Library
 
@@ -200,7 +204,7 @@ A logical collection of books pinned to one Backend via `libraries.backend_id` a
 - `kind=local` (default) — **managed**: filesystem path is auto-derived as `${DATA_PATH}/libraries/{slug}/`; the directory is created at library-create time (`os.MkdirAll`, idempotent — pre-staged folders are re-adopted). Operator does not pick the path. Existing libraries created before this convention keep their explicit paths; only new libraries are managed.
 - `kind=s3` — backend-managed: prefix `libraries/{slug}/` inside the shared S3 bucket; symmetric naming with the local layout.
 
-Library deletion: `?purge=true` query param deletes the on-disk folder (local) or the bucket prefix (s3). Default off — files preserved on row delete.
+Library deletion: `?purge=true` query param deletes the Library's files too. Default off — files preserved on row delete. What counts as the Library's own is `LibraryService.planPurge`'s answer, settled before the row goes: an s3 Library owns its whole bucket prefix (refused while another Library shares the Backend), a local one owns the files its Books have on record and the sidecars beside them. Anything else in a local folder is the user's, and a local Backend is rooted at `/`, so a purge never lists one.
 
 ### LibraryStore
 
@@ -270,6 +274,8 @@ The JSON sidecar is **spillover-only on local-backed libraries**: holds fields t
 Single rule: `inFileWritten == false → sidecar = full mirror`. `inFileWritten == true → sidecar = spillover for that format`. Triggered by **manual edit** or **apply-enrichment** only — auto-enrichment, scan re-ingest, and approve do not write file/sidecar.
 
 Read path (ingest): file embedded → OPF (if present) → JSON, each layer overlays the previous, **lock-aware** (per-field `*_locked` flags shield DB values from re-extract). Write path (user edits): DB (canonical) → file embedded → JSON sidecar (EPUB cover+text rezip; PDF `/Info` text only; audio deferred). Each step is sequenced and atomic; scan skips re-extract when `files.content_hash` matches our recorded write (hash-stamp guard).
+
+Which file it is has one owner, `LibraryHandle.sidecarFor`, asked by whatever writes or deletes one: `metadata.embookshelf.json` at the top of a folder that is the Book's alone, else `<basename>.embookshelf.json` paired with the Book's own file. A Book loose at the library root has the paired one until an edit gives it a folder.
 
 Read at one place, BookDrop ingest; a [[Library scan]] reads none. A file in a folder of its own takes all three layers (`sidecar.Read`). A [[Loose file]] takes only its paired `<basename>.embookshelf.json` (`sidecar.ReadLoose`).
 
@@ -345,11 +351,13 @@ The name `LocateBook` ([[OpenBook]]) gives a book's bytes before opening them, s
 
 ### Library scan
 
-`task.LibraryScan`; on-demand snapshot-then-walk-then-reconcile over a Library, scoped to drift detection only (ADR-0018). The worker is wiring — resolve the handle via [[LibraryStore]], hand [[Reconcile]] the walk and the files repo, touch-scan, log — and its one policy decision is which walk failures abort the scan: `ErrNoWalkRoot` aborts before anything is written, because reconciling an empty listing flags every row in the Library missing, while a walk that failed partway is logged and its partial listing reconciled. No periodic timer — admin triggers the worker explicitly. Distinct from earlier scan-as-ingest behavior (ADR-0004, superseded).
+`task.LibraryScan`; on-demand snapshot-then-walk-then-reconcile over a Library, scoped to drift detection only (ADR-0018). The worker is wiring — resolve the handle via [[LibraryStore]], hand [[Reconcile]] the walk and the files repo, touch-scan, log — and its one policy decision is which failures are worth a retry: an unconfigured Library (`ErrNoWalkRoot`) and one that lists nothing (`ErrNothingListed`) are states to report, anything else is retried. A scan flags only what it could have seen: see [[Reconcile]]. No periodic timer — admin triggers the worker explicitly. Distinct from earlier scan-as-ingest behavior (ADR-0004, superseded).
 
 ### Reconcile
 
 `scan.Reconcile(ctx, ReconcileInput) (ReconcileReport, error)`; the drift policy itself, over one seam — `scan.FileState`, four methods on the files table (list by library, update location, mark missing, clear missing). Acts on all four Differ buckets: **New** entries go to [[Relocate by hash]]; **Missing** entries are soft-flagged via `MarkMissing` for the 24h purge sweeper, skipping rows this same scan relocated and rows already flagged; **Changed** and **Unchanged** are no-ops apart from clearing `missing_since` on reappearance. Reading the files table and walking return errors; per-row write failures are logged and skipped.
+
+**It judges only what the walk could see.** A walk error aborts before anything is written. A `*PartialWalk` is the exception: rows in the folders it names are neither flagged nor relocated, and the rest is reconciled. A walk that lists nothing while the Library has files rows is `ErrNothingListed` — an unmounted drive leaves an empty mount point that answers exactly like a Library whose every file was deleted. So deleting *every* file of a Library by hand leaves its rows unflagged; delete the books, or the Library.
 
 **The walk is a function Reconcile calls, not a listing it is handed, because the order is part of the policy: the files snapshot must be taken *before* the walk starts.** Bookdrop places a book's bytes and only then inserts its row (`BookDropService.Approve`), so the two straddle a walk that has already passed the destination folder — snapshot afterwards and that row is present while the walk that could not have seen the file says Missing, so it gets flagged and the 24h sweeper deletes it: a [[Book]] with no [[Files row]] pointing at bytes that are right there, the #264 shape again. Snapshot first and the row is simply not in it, so it cannot be classified at all and the next scan picks it up. Scans are admin-triggered with no periodic timer, so "some later scan will clear the flag" is not a guarantee. Pinned DB-free by `TestReconcileIgnoresARowCreatedDuringTheWalk`, which inserts mid-walk exactly where Approve does.
 
@@ -357,7 +365,7 @@ The name `LocateBook` ([[OpenBook]]) gives a book's bytes before opening them, s
 
 ### Walker
 
-`service.LibraryHandle.Walk`; the whole listing side, returning `[]scan.WalkEntry{Location, Key, Size, Mtime, ETag}`. It answers the rooting question once and yields **library-relative** `Location`s for both kinds of Backend — an object store from the top of its own prefix, a local Backend from the Library root under a `/`-rooted LocalFS (ADR-0030 §1) — while carrying through the `Key` the object was listed under, so a caller reading the bytes does not re-derive one. Returns `service.ErrNoWalkRoot` for a local Library with no root, which must never be confused with an empty walk: that reads as "every file is gone". A walk that fails partway returns what it collected *and* the error, for the same reason.
+`service.LibraryHandle.Walk`; the whole listing side, returning `[]scan.WalkEntry{Location, Key, Size, Mtime, ETag}`. It answers the rooting question once and yields **library-relative** `Location`s for both kinds of Backend — an object store from the top of its own prefix, a local Backend from the Library root under a `/`-rooted LocalFS (ADR-0030 §1) — while carrying through the `Key` the object was listed under, so a caller reading the bytes does not re-derive one. Returns `service.ErrNoWalkRoot` for a local Library with no root, which must never be confused with an empty walk: that reads as "every file is gone". A folder it may not read is stepped over: the walk returns everything else with a `*scan.PartialWalk` naming the folders. Any other error means the listing broke off, and it says nothing about the files it did not reach.
 
 There is no `scan.Walk`: it used to be a channel pair plus a drain invariant whose only caller drained it straight into this slice. Cancellation still surfaces — storage iterators check `ctx` themselves.
 
@@ -443,7 +451,7 @@ A work function is `func(ctx, args, jobs.Attempt) error`. The attempt — River'
 
 ### Missing purge
 
-`task.LoopMissingPurge`; hourly sweeper that deletes `files` rows whose `missing_since` is older than 24h.
+`task.LoopMissingPurge`; hourly sweeper that deletes `files` rows whose `missing_since` is older than 24h. It looks for each file again first (`LibraryHandle.Exists`), because the flag is only what one scan saw and nothing restores a deleted row: a file that is back loses its flag, and one that cannot be looked for keeps its row.
 
 ---
 
@@ -545,7 +553,7 @@ The roots are `service.BookFileRoots`: `BOOKDROP_PATH` plus every Library that l
 
 ### Placer
 
-`service.Placer`; the seam Approve uses to materialize a bookdrop file at its final library location. Two adapters: `LocalPlacer` (filesystem rename + collision-suffix under the library root) and `BackendPlacer` (stream-upload to a `Storage` then drop the local source). Returns `PlaceResult{Location, Size, Mtime}` — the values the `files` row needs. The `PlacerBuilder` factory injected at boot picks the adapter from `Library.BackendID`. Approve never branches on local-vs-S3.
+`service.Placer`; the seam Approve uses to materialize a bookdrop file at its final library location. Two adapters: `LocalPlacer` (hard link, or a copy across volumes, with a collision suffix, under the library root) and `BackendPlacer` (stream-upload to a `Storage`). Neither touches the staged file: Approve deletes it once the Book exists, and takes the placed file back (`LibraryHandle.unplace`) when the Book could not be created, so a failed Approve can always be tried again. Returns `PlaceResult{Location, Size, Mtime}` — the values the `files` row needs. The `PlacerBuilder` factory injected at boot picks the adapter from `Library.BackendID`. Approve never branches on local-vs-S3.
 
 Scope is **naming** a destination for a new arrival: the author/title folder, the collision suffix, the source basename. Placing bytes at a location that is already decided — a generated narration overwriting its own key — is `LibraryHandle.PlaceAt` instead, not a mode on this seam, because a flag switching the naming off would leave an adapter whose two modes share no decision.
 
@@ -553,7 +561,7 @@ Reading the adapter choice off `Library.BackendID` is a known defect (#265), not
 
 ### MetadataWriter
 
-`service.MetadataWriter`; the **edit-side write pipeline** module. Owns the `DB → file embedded → JSON sidecar → folder rename` sequence for user-driven edits only. Three triggers in scope: `manual_edit`, `apply_enrichment`, `auto_enrichment`. The other ADR-0001 §3 rows (`bookdrop approve`, `library scan re-ingest`) deliberately route around this module — for those, the file *is* the source, so a writer that rewrites the file would loop. Single entry point: `Write(ctx, book, trigger) (Outcome, error)`. Only the DB step fails the call; the best-effort tail returns a [[Degraded]] as the error, so a nil error means the whole plan landed and callers split the two with `service.Degradation(err)`. All three edit endpoints — metadata PATCH, field-lock toggle, Apply match — report it in one shape, through the [[Book detail response]] module, which is the only place that turns it into warnings. Decision lives in `DecideEffects` (pure, same file); execution is a flat orchestration of the three write steps (DB, in-file embed, sidecar) plus one call across the `Renamer` seam into the [[Folder renamer]] — the embed precedes the sidecar because the sidecar's mode is chosen from whether it landed. The renamer is its own module with its own dependencies and reports a [[Rename outcome]] rather than a boolean, so the pipeline can tell a rename that declined from one that broke, and the pipeline is one file (`service/metadata_writer.go`) with the rename at most one more (`service/folder_renamer.go`) (#256). Stamps `files.content_hash` after a successful in-file write so the next library scan recognises its own write and skips re-extract.
+`service.MetadataWriter`; the **edit-side write pipeline** module. Owns the `DB → file embedded → JSON sidecar → folder rename` sequence for user-driven edits only. Three triggers in scope: `manual_edit`, `apply_enrichment`, `auto_enrichment`. The other ADR-0001 §3 rows (`bookdrop approve`, `library scan re-ingest`) deliberately route around this module — for those, the file *is* the source, so a writer that rewrites the file would loop. Single entry point: `Write(ctx, bookID, edit, trigger) (Outcome, error)`, where `edit` is a function on the Book. It runs on the row as it is, held until the write lands (`BookRepo.UpdateMetadata`), so an edit says what it changes and cannot put back what somebody else changed or locked since the caller read the Book. Only the DB step fails the call; the best-effort tail returns a [[Degraded]] as the error, so a nil error means the whole plan landed and callers split the two with `service.Degradation(err)`. All three edit endpoints — metadata PATCH, field-lock toggle, Apply match — report it in one shape, through the [[Book detail response]] module, which is the only place that turns it into warnings. Decision lives in `DecideEffects` (pure, same file); execution is a flat orchestration of the three write steps (DB, in-file embed, sidecar) plus one call across the `Renamer` seam into the [[Folder renamer]] — the embed precedes the sidecar because the sidecar's mode is chosen from whether it landed. The renamer is its own module with its own dependencies and reports a [[Rename outcome]] rather than a boolean, so the pipeline can tell a rename that declined from one that broke, and the pipeline is one file (`service/metadata_writer.go`) with the rename at most one more (`service/folder_renamer.go`) (#256). Stamps `files.content_hash` after a successful in-file write so the next library scan recognises its own write and skips re-extract.
 
 ### Effects
 
@@ -655,15 +663,15 @@ Lived in its own `internal/extractor/` package until it had one caller and no se
 
 ### Prospective metadata
 
-Candidate matches presented to the user for review before persisting. Streamed over SSE via `EnrichStream` so fast providers render in <1s while slow scrapers fill in (ADR-0009). Distinct from auto-enrich's headless gap-fill (ADR-0012) and from `LookupByISBN`'s short-circuit chain (ADR-0011).
+Candidate matches presented to the user for review before persisting. Streamed over SSE via `EnrichStream` so fast providers render in <1s while slow scrapers fill in (ADR-0009). Distinct from auto-enrich's headless gap-fill (ADR-0012) and from `LookupByISBN`'s short-circuit chain (ADR-0011). What a candidate would change is the server's to say: `PreviewMatch` applies it to a copy of the book with the same merge `ApplyMatch` writes with, so the compare panel holds no rule about locks or ISBN forms.
 
 ### ISBN chain
 
-`LookupByISBN`'s ordered walk through enabled providers by `provider_settings.priority` ASC (ranked first, unranked fall back to catalog order). First provider returning ≥1 match terminates the walk; within that batch, max-Confidence match wins. Used by `POST /api/books/metadata/isbn-lookup` and by `AutoEnrich` when the book has an ISBN. ADR-0011.
+`LookupByISBN`'s ordered walk through enabled providers by `provider_settings.priority` ASC (ranked first, unranked fall back to catalog order). First provider to *answer* with ≥1 match terminates the walk; within that batch, max-Confidence match wins. A **guess**, a match returned beside `provider.ErrNotAsked`, is not an answer: Amazon makes a cover address out of any ISBN. A person searching is shown guesses; auto-enrich tries one only when nothing else was found. Used by `POST /api/books/metadata/isbn-lookup` and by `AutoEnrich` when the book has an ISBN. ADR-0011.
 
 ### Auto-enrich
 
-`EnrichmentService.AutoEnrich(ctx, book)`; headless background gap-fill triggered by [[Approve]], which reads the enable setting and queues a `bookdrop.auto_enrich` job (`task.BookDropAutoEnrich`) — the worker re-reads the book row and calls this, so nothing runs on the approving caller's goroutine and a round nobody answered (`ErrNoProviderAnswered`) is retried by River, up to eight times over about an hour. A provider that answered with no match ends the job. Empty-only policy carried by `ApplyOptions{OnlyEmpty: true}`, an explicit argument (ADR-0012 §2): fill blank fields, leave populated ones alone. The stored `*_locked` columns are never written by this path — they record the user's intent only. The earlier implementation synthesised a lock overlay instead and persisted it, permanently locking every auto-enriched book on every field it already had. Prefers ISBN chain; falls back to `Search` with Confidence ≥ 70 threshold. Triggers `TriggerAutoEnrichment` — ADR-0001 §3 keeps this off the in-file embedded write path.
+`EnrichmentService.AutoEnrich(ctx, book)`; headless background gap-fill triggered by [[Approve]], which reads the enable setting and queues a `bookdrop.auto_enrich` job (`task.BookDropAutoEnrich`) — the worker re-reads the book row and calls this, so nothing runs on the approving caller's goroutine and a round nobody answered (`ErrNoProviderAnswered`) is retried by River, up to eight times over about an hour. A provider that answered with no match ends the job. Empty-only policy carried by `ApplyOptions{OnlyEmpty: true}`, an explicit argument (ADR-0012 §2): fill blank fields, leave populated ones alone. The stored `*_locked` columns are never written by this path — they record the user's intent only. The earlier implementation synthesised a lock overlay instead and persisted it, permanently locking every auto-enriched book on every field it already had. Prefers ISBN chain; falls back to `Search` by title and author with Confidence ≥ 70 threshold. Triggers `TriggerAutoEnrichment` — ADR-0001 §3 keeps this off the in-file embedded write path.
 
 ### ProviderSettingsService
 
@@ -766,6 +774,8 @@ The hazard worth knowing: several call sites still branch on `book.format`, and 
 The saved position stands until the renderer reports, and the last known progress stands whenever a renderer knows the place but not how far through it is, which is an EPUB until it has been indexed. `fail` counts only while opening: one comic page that will not load is not a book that will not open. How far a page is through a paged book is `pageProgress` in `lib/locator.ts`, and a one-page book is finished by being open.
 
 A sitting begins once the server has said where the book was left, since the cached answer may be from before it was read on another device. `start` is that place, fixed until the reader closes: the renderer opens at it, and reloading the book changes nothing on screen. Every write also moves the app's cached copy of the book, and once the server has it, the lists, shelves and stats that show progress reload.
+
+A write the server did not take, because the session had ended or the server was out of reach, becomes a **held position** (`ui/src/lib/heldPositions.ts`): kept in the browser under that user and book, and sent again before anything opens the next time they are signed in. It goes with its age, and the server keeps whichever position is later.
 
 **Distinct** from a shared shell, which ADR-0029 rejects: the session knows no format, no imperative handle and no layout. **Distinct** from `reading_sessions`, the time-spent rows behind the reading stats.
 
@@ -957,7 +967,7 @@ The markdown produced from a book's file by the [[Converter extension]] — a de
 
 ### Derived artifact placement
 
-`service.DerivedKind` + `LibraryHandle.DerivedKey` / `PlaceDerived(kind)`; the one key derivation and one placement entry point for everything generated *from* a book — markdown, generated EPUB, narration. The first generation goes in the book's own folder (the [[Book location]]'s, or `{Author}/{Title}` for a book with none), named after the book. A later one overwrites the one before it where it is, so it keeps its filename after a retitle. The kind selects only the extension and the stored format, the two facts the three placements ever differed by. Deliberately `PlaceAt`, never `Placer.Place`: the book's folder already exists, and Placer would answer that with a "Title (2)" sibling scan reads as a second book.
+`service.DerivedKind` + `LibraryHandle.DerivedKey` / `PlaceDerived(kind)`; the one key derivation and one placement entry point for everything generated *from* a book — markdown, generated EPUB, narration. The first generation goes in the book's own folder (the [[Book location]]'s, or `{Author}/{Title}` for a book with none), named after the book, and never onto a file that is already there: a taken name gets a ` (2)` suffix, and so does a guessed folder that is another Book's. A later one overwrites the one before it where it is, so it keeps its filename after a retitle. A file whose `files` row cannot be written is taken back. The kind selects only the extension and the stored format, the two facts the three placements ever differed by. Deliberately `PlaceAt`, never `Placer.Place`: the book's folder already exists, and Placer would answer that with a "Title (2)" sibling scan reads as a second book.
 
 ### Book operations
 

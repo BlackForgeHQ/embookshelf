@@ -272,14 +272,18 @@ export const deleteBook = defineMutation({
 // updateProgress is called from reader event handlers and timers, not
 // from useMutation. Keep it as a plain async function; the reader has
 // no toast/invalidate orchestration to share with form-driven mutations.
+//
+// `ageSeconds` is for a position that is being sent again: how long ago the
+// reader was there. The server drops it if the book has moved on since.
 export async function updateProgress(
   id: string,
   progress: number,
-  resumeCfi?: string
+  resumeCfi?: string,
+  ageSeconds?: number
 ): Promise<void> {
   await api<void>(`/api/v1/books/${id}/progress`, {
     method: "POST",
-    body: JSON.stringify({ progress, resumeCfi }),
+    body: JSON.stringify({ progress, resumeCfi, ageSeconds }),
   })
 }
 

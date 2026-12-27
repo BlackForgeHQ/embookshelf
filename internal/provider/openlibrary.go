@@ -54,7 +54,7 @@ func (o *OpenLibrary) Search(ctx context.Context, q Query) ([]Match, error) {
 	}
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := o.Client.Do(req)
+	resp, err := do(o.Client, req)
 	if err != nil {
 		return nil, err
 	}

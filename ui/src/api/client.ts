@@ -19,6 +19,21 @@ export type ApiErrorCode =
 // expected to handle specially.
 export type ApiError = { status: number; message: string; code?: ApiErrorCode }
 
+let signedOut = () => {}
+
+/** Names what to do when the server says nobody is signed in. One listener. */
+export function onSignedOut(listener: () => void) {
+  signedOut = listener
+}
+
+/**
+ * Every answer from our API passes its status through here, whichever way it
+ * was asked for. A 401 means one thing: nobody is signed in any more.
+ */
+export function noteStatus(status: number) {
+  if (status === 401) signedOut()
+}
+
 // Centralized fetch wrapper. Keeps credentials on so the session cookie
 // travels with every request, and routes JSON errors through a typed shape.
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -32,6 +47,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...init,
   })
 
+  noteStatus(res.status)
   if (!res.ok) {
     let message = res.statusText
     let code: ApiErrorCode | undefined

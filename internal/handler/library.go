@@ -309,23 +309,24 @@ type bookPatch struct {
 type progressPayload struct {
 	Progress  float64 `json:"progress"`
 	ResumeCfi string  `json:"resumeCfi,omitempty"`
+	// AgeSeconds is set on a position that is being sent again: how long ago
+	// the reader was there. An age and not a time, because a browser's clock
+	// may disagree with ours.
+	AgeSeconds float64 `json:"ageSeconds,omitempty"`
 }
 
 // BookPatch applies partial metadata updates and returns the fresh detail
 // DTO so the caller can skip a follow-up GET.
 func (h *Handler) BookPatch(c *gin.Context, s bookScope) {
 	userID, id := s.UserID, s.Book.ID
-	current := s.Book
 
 	var patch bookPatch
 	if !bindJSON(c, &patch) {
 		return
 	}
-	patch.toDomain().Apply(&current)
-
 	// The write's result goes to the seam whole — degraded or not, fatal
 	// or not. This endpoint has nothing left to decide about it.
-	h.writeBookDetail(c, userID, id, h.lib.UpdateBookMetadata(c.Request.Context(), current))
+	h.writeBookDetail(c, userID, id, h.lib.UpdateBookMetadata(c.Request.Context(), id, patch.toDomain().Apply))
 }
 
 // BookProgressUpdate stores the current user's reading progress + resume
@@ -339,7 +340,8 @@ func (h *Handler) BookProgressUpdate(c *gin.Context, s bookScope) {
 		return
 	}
 	percent := int(payload.Progress * 100.0)
-	if err := h.progress.Set(c.Request.Context(), userID, id, percent, payload.ResumeCfi); err != nil {
+	age := time.Duration(payload.AgeSeconds * float64(time.Second))
+	if err := h.progress.Set(c.Request.Context(), userID, id, percent, payload.ResumeCfi, age); err != nil {
 		writeServerError(c, "progress update", err)
 		return
 	}

@@ -29,8 +29,8 @@ func KeyFor(bookKey string) string {
 // LegacyKeyFor returns the pre-ADR-0003 paired sidecar key:
 // "harry-potter.epub" → "harry-potter.embookshelf.json" (same dir).
 // Used by Read as a fallback so existing libraries keep their
-// sidecar overlays after upgrade. Never written — new writes always
-// target KeyFor.
+// sidecar overlays after upgrade, and still written for a book with no
+// folder of its own.
 func LegacyKeyFor(bookKey string) string {
 	dir, base := path.Split(bookKey)
 	ext := path.Ext(base)

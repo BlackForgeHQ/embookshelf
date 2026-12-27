@@ -88,7 +88,7 @@ func TestRecordDerivedTransientLookupErrorIsAnError(t *testing.T) {
 // TestRecordDerivedUpdatesExistingRow — regeneration lands on the same
 // key, so the previous rendition's row is updated, not duplicated.
 func TestRecordDerivedUpdatesExistingRow(t *testing.T) {
-	files := &recordingDerivedFiles{lookupFile: model.File{ID: "f-old"}}
+	files := &recordingDerivedFiles{lookupFile: model.File{ID: "f-old", BookID: "b1"}}
 	ops, book, src := derivedFixture(t, files, "epub bytes")
 
 	rec, err := ops.RecordDerived(context.Background(), book, src, DerivedEPUB)

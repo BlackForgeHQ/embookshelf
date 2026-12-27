@@ -28,9 +28,17 @@ type fakeBookWriter struct {
 	err    error
 }
 
-func (f *fakeBookWriter) UpdateMetadata(ctx context.Context, b model.Book) error {
+func (f *fakeBookWriter) UpdateMetadata(_ context.Context, id string, edit func(*model.Book)) (model.Book, error) {
+	b := model.Book{ID: id}
+	edit(&b)
 	f.called = append(f.called, b)
-	return f.err
+	return b, f.err
+}
+
+// become is an edit that leaves the row as b, for tests that care about the
+// steps after the row is written.
+func become(b model.Book) func(*model.Book) {
+	return func(cur *model.Book) { *cur = b }
 }
 
 // fakeOrphans records orphan inserts for the rollback path.
@@ -142,7 +150,7 @@ func TestMetadataWriter_Write_TellsTheRenamerWhereTheBookBelongs(t *testing.T) {
 		ID: "b1", LibraryID: "lib1", Author: "Tolkien", Title: "The Hobbit",
 		Format: "EPUB", Path: oldFolder + "/hobbit.epub", FolderPath: &oldFolder,
 	}
-	out, err := mw.Write(context.Background(), book, TriggerManualEdit)
+	out, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -162,7 +170,7 @@ func TestMetadataWriter_Write_AutoEnrichment_DBOnly(t *testing.T) {
 	books := &fakeBookWriter{}
 	mw := NewMetadataWriter(MetadataWriterDeps{Books: books})
 	book := model.Book{ID: "b1", Title: "Auto-applied"}
-	if _, err := mw.Write(context.Background(), book, TriggerAutoEnrichment); err != nil {
+	if _, err := mw.Write(context.Background(), book.ID, become(book), TriggerAutoEnrichment); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if len(books.called) != 1 {
@@ -176,7 +184,7 @@ func TestMetadataWriter_Write_AutoEnrichment_DBOnly(t *testing.T) {
 func TestMetadataWriter_Write_DBFails_ErrorReturned(t *testing.T) {
 	books := &fakeBookWriter{err: context.Canceled}
 	mw := NewMetadataWriter(MetadataWriterDeps{Books: books})
-	_, err := mw.Write(context.Background(), model.Book{ID: "b1"}, TriggerManualEdit)
+	_, err := mw.Write(context.Background(), "b1", become(model.Book{ID: "b1"}), TriggerManualEdit)
 	if err == nil {
 		t.Fatal("Write: want error, got nil")
 	}
@@ -206,7 +214,7 @@ func TestMetadataWriter_Write_ManualEdit_FiresSidecar(t *testing.T) {
 		Format:    "PDF",
 		Tags:      []string{"sf"},
 	}
-	if _, err := mw.Write(context.Background(), book, TriggerManualEdit); err != nil {
+	if _, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if len(rec.calls) != 1 {
@@ -256,7 +264,7 @@ func TestMetadataWriter_Write_NoDispatch_FullModeSidecar(t *testing.T) {
 		ID: "b1", LibraryID: "lib1",
 		Path: "books/x.epub", Format: "EPUB", Title: "X",
 	}
-	if _, err := mw.Write(context.Background(), book, TriggerManualEdit); err != nil {
+	if _, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if len(rec.calls) != 1 {
@@ -278,7 +286,7 @@ func TestMetadataWriter_Write_AutoEnrichment_SkipsSidecar(t *testing.T) {
 		LibStore: &fakeLibStore{handle: &LibraryHandle{}},
 		Sidecar:  rec,
 	})
-	if _, err := mw.Write(context.Background(), model.Book{ID: "b1"}, TriggerAutoEnrichment); err != nil {
+	if _, err := mw.Write(context.Background(), "b1", become(model.Book{ID: "b1"}), TriggerAutoEnrichment); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if len(rec.calls) != 0 {
@@ -323,7 +331,7 @@ func TestMetadataWriter_Write_EPUBLocal_SpilloverMode(t *testing.T) {
 		ID: "b1", LibraryID: "lib1",
 		Path: bookKey, Format: "EPUB", Title: "Curated",
 	}
-	if _, err := mw.Write(context.Background(), book, TriggerManualEdit); err != nil {
+	if _, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 
@@ -420,7 +428,7 @@ func TestMetadataWriter_Write_UnsupportedFormat_FullMirror(t *testing.T) {
 		ID: "b1", LibraryID: "lib1",
 		Path: "books/x.cbz", Format: "CBZ", Title: "X",
 	}
-	out, err := mw.Write(context.Background(), book, TriggerManualEdit)
+	out, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -464,7 +472,7 @@ func TestMetadataWriter_Write_EmbedFailure_FullMirror(t *testing.T) {
 	}
 	// The broken embed is a degrade, so the error is expected here — what
 	// this case is about is the compensating full mirror behind it.
-	out, err := mw.Write(context.Background(), book, TriggerManualEdit)
+	out, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit)
 	if deg := degradeOf(t, "Write", err); deg == nil {
 		t.Error("a broken embed returned a nil error; the lost in-file copy is unreported")
 	}
@@ -513,7 +521,7 @@ func TestMetadataWriter_EmbedsAndStampsTheFilesRowNotBooksPath(t *testing.T) {
 		ID: "b1", LibraryID: "lib1",
 		Path: "stale/x.epub", Format: "EPUB", Title: "X",
 	}
-	if _, err := mw.Write(ctx, book, TriggerManualEdit); err != nil {
+	if _, err := mw.Write(ctx, book.ID, become(book), TriggerManualEdit); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	for key, want := range map[string]string{"books/x.epub": "rezipped", "books/x.pdf": "pdf", "stale/x.epub": "stale"} {
@@ -569,7 +577,7 @@ func TestMetadataWriter_Write_ReturnsOutcome_LocalEPUBSuccess(t *testing.T) {
 		ID: "b1", LibraryID: "lib1",
 		Path: bookKey, Format: "EPUB", Title: "X",
 	}
-	out, err := mw.Write(context.Background(), book, TriggerManualEdit)
+	out, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -584,7 +592,7 @@ func TestMetadataWriter_Write_ReturnsOutcome_LocalEPUBSuccess(t *testing.T) {
 func TestMetadataWriter_Write_ReturnsOutcome_AutoEnrichment(t *testing.T) {
 	books := &fakeBookWriter{}
 	mw := NewMetadataWriter(MetadataWriterDeps{Books: books})
-	out, err := mw.Write(context.Background(), model.Book{ID: "b1"}, TriggerAutoEnrichment)
+	out, err := mw.Write(context.Background(), "b1", become(model.Book{ID: "b1"}), TriggerAutoEnrichment)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -626,7 +634,7 @@ func TestMetadataWriter_HashStampAfterFileWrite(t *testing.T) {
 		ID: "b1", LibraryID: "lib1",
 		Path: bookKey, Format: "EPUB", Title: "X",
 	}
-	if _, err := mw.Write(context.Background(), book, TriggerManualEdit); err != nil {
+	if _, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 
@@ -707,7 +715,7 @@ func TestMetadataWriter_FolderRename_NewLayout(t *testing.T) {
 		FolderPath: &folder,
 	}
 
-	out, err := mw.Write(context.Background(), book, TriggerManualEdit)
+	out, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -773,7 +781,7 @@ func TestMetadataWriter_FolderRename_NoChange(t *testing.T) {
 		Path:       folder + "/hobbit.epub",
 		FolderPath: &folder,
 	}
-	out, err := mw.Write(context.Background(), book, TriggerManualEdit)
+	out, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -902,7 +910,7 @@ func TestMetadataWriter_FolderRename_S3Renames(t *testing.T) {
 		Format: "EPUB", Path: oldFolder + "/hobbit.epub",
 		FolderPath: &folder,
 	}
-	out, err := mw.Write(context.Background(), book, TriggerManualEdit)
+	out, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -999,7 +1007,7 @@ func TestMetadataWriter_FolderRename_BackendTxFailRollback(t *testing.T) {
 		Format: "EPUB", Path: oldFolder + "/hobbit.epub",
 		FolderPath: &folder,
 	}
-	out, err := mw.Write(context.Background(), book, TriggerManualEdit)
+	out, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -1059,7 +1067,7 @@ func TestMetadataWriter_FolderRename_BackendNoOrphansRepo(t *testing.T) {
 		Format: "EPUB", Path: folder + "/hobbit.epub",
 		FolderPath: &folder,
 	}
-	out, err := mw.Write(context.Background(), book, TriggerManualEdit)
+	out, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -1105,7 +1113,7 @@ func TestMetadataWriter_LocalLibrary_ResolvesSidecarAgainstTheLibraryRoot(t *tes
 		Format:    "PDF",
 	}
 
-	if _, err := mw.Write(context.Background(), book, TriggerManualEdit); err != nil {
+	if _, err := mw.Write(context.Background(), book.ID, become(book), TriggerManualEdit); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 
@@ -1205,10 +1213,10 @@ func TestMetadataWriter_SuffixedFolderSurvivesAnUnrelatedEdit(t *testing.T) {
 		Sidecar:  &recordingSidecarWriter{},
 	})
 
-	out, err := mw.Write(context.Background(), model.Book{
+	out, err := mw.Write(context.Background(), "b1", become(model.Book{
 		ID: "b1", LibraryID: "lib1", Author: "Frank Herbert", Title: "Dune",
 		Description: "edited", Format: "PDF", FolderPath: &suffixed,
-	}, TriggerManualEdit)
+	}), TriggerManualEdit)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}

@@ -152,7 +152,11 @@ func TestReconcileDriftRules(t *testing.T) {
 		present = "Kobo Abe/Woman in the Dunes/dunes.epub"
 		renamed = "Kobo Abe/Woman in the Dunes/renamed.epub"
 		gone    = "Gone/Away/gone.epub"
+		other   = "Someone/Else/other.epub"
 	)
+	// A walk that lists nothing is refused, so a missing file is missing
+	// beside one that is there.
+	beside := []scan.WalkEntry{entry(other, 5, baseMtime)}
 	stale := baseMtime.Add(-48 * time.Hour)
 
 	tests := []struct {
@@ -275,7 +279,7 @@ func TestReconcileDriftRules(t *testing.T) {
 				ID: "f1", LibraryID: testLibrary, Location: gone,
 				MissingSince: flaggedAt(stale),
 			}},
-			walked: nil,
+			walked: beside,
 			check: func(t *testing.T, f *fakeFileState, rep scan.ReconcileReport) {
 				if has(f.marked, "f1") {
 					t.Error("MarkMissing was called on a row that was already flagged")
@@ -296,7 +300,7 @@ func TestReconcileDriftRules(t *testing.T) {
 			rows: []model.File{{
 				ID: "f1", LibraryID: testLibrary, Location: gone,
 			}},
-			walked: nil,
+			walked: beside,
 			check: func(t *testing.T, f *fakeFileState, rep scan.ReconcileReport) {
 				if !has(f.marked, "f1") {
 					t.Fatal("a row whose file no longer walks was not flagged missing")
@@ -325,6 +329,71 @@ func TestReconcileDriftRules(t *testing.T) {
 			}
 			tc.check(t, files, rep)
 		})
+	}
+}
+
+// An unmounted drive leaves an empty mount point behind, and a walk of that
+// finds no files and no error. Nothing may be flagged on the strength of it:
+// the purge sweeper deletes what is flagged.
+func TestReconcileFlagsNothingWhenTheWalkListsNothing(t *testing.T) {
+	files := newFakeFileState(model.File{ID: "f1", LibraryID: testLibrary, Location: "Kept/Book/kept.epub"})
+	_, err := scan.Reconcile(context.Background(), scan.ReconcileInput{
+		LibraryID: testLibrary, Walk: walked(), Store: backingStore(t, nil), Files: files,
+	})
+	if !errors.Is(err, scan.ErrNothingListed) {
+		t.Errorf("Reconcile = %v, want ErrNothingListed", err)
+	}
+	if len(files.marked) != 0 {
+		t.Errorf("flagged %v on an empty listing", files.marked)
+	}
+
+	// A library with nothing in it is not that case.
+	if _, err := scan.Reconcile(context.Background(), scan.ReconcileInput{
+		LibraryID: testLibrary, Walk: walked(), Files: newFakeFileState(),
+	}); err != nil {
+		t.Errorf("Reconcile of an empty library: %v", err)
+	}
+}
+
+// A folder the walk could not read says nothing about the files in it. The
+// rest of the library is reconciled as usual.
+func TestReconcileLeavesUnreadFoldersAlone(t *testing.T) {
+	const (
+		seen     = "Seen/Book/seen.epub"
+		gone     = "Gone/Away/gone.epub"
+		hidden   = "Locked/Book/hidden.epub"
+		absolute = "/srv/lib/Locked/Old/legacy.epub"
+		copied   = "Seen/Copy/hidden.epub"
+	)
+	files := newFakeFileState(
+		model.File{ID: "seen", LibraryID: testLibrary, Location: seen, Size: 5, Mtime: baseMtime},
+		model.File{ID: "gone", LibraryID: testLibrary, Location: gone},
+		model.File{ID: "hidden", LibraryID: testLibrary, Location: hidden, ContentHash: sum("the same bytes")},
+		model.File{ID: "absolute", LibraryID: testLibrary, Location: absolute},
+	)
+	rep, err := scan.Reconcile(context.Background(), scan.ReconcileInput{
+		LibraryID: testLibrary,
+		Store:     backingStore(t, map[string]string{copied: "the same bytes"}),
+		Files:     files,
+		Walk: func(context.Context) ([]scan.WalkEntry, error) {
+			return []scan.WalkEntry{entry(seen, 5, baseMtime), entry(copied, 14, baseMtime)},
+				&scan.PartialWalk{
+					Unread: []scan.WalkEntry{{Location: "Locked", Key: "srv/lib/Locked"}},
+					Err:    os.ErrPermission,
+				}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if len(files.marked) != 1 || files.marked[0] != "gone" {
+		t.Errorf("flagged %v, want only the file missing from a folder that was read", files.marked)
+	}
+	if got := files.row(t, "hidden").Location; got != hidden {
+		t.Errorf("a row whose file could not be looked at moved to %q", got)
+	}
+	if rep.Missing != 1 {
+		t.Errorf("Missing = %d, want 1", rep.Missing)
 	}
 }
 

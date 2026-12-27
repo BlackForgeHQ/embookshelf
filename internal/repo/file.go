@@ -127,14 +127,15 @@ func (r *FileRepo) ExistsByLocation(ctx context.Context, libraryID, location str
 	return n > 0, err
 }
 
-// SetContentHash records the hash, size, and mtime once a file has been
-// scanned. Used by the boot-time backfill worker.
+// SetContentHash records the hash, size, and mtime of a file that was just
+// read or written. It is there, so it is not missing.
 func (r *FileRepo) SetContentHash(ctx context.Context, fileID string, hash []byte, size int64, mtime time.Time) error {
 	const q = `
 		UPDATE files
-		SET content_hash = $2,
-		    size         = $3,
-		    mtime        = $4
+		SET content_hash  = $2,
+		    size          = $3,
+		    mtime         = $4,
+		    missing_since = NULL
 		WHERE id = $1
 	`
 
@@ -165,7 +166,7 @@ func (r *FileRepo) RecordRewrite(
 			UPDATE book_audiobooks d SET source_content_hash = $3
 			FROM file WHERE d.book_id = file.book_id AND d.source_content_hash = $2
 		)
-		UPDATE files SET content_hash = $3, size = $4, mtime = $5
+		UPDATE files SET content_hash = $3, size = $4, mtime = $5, missing_since = NULL
 		WHERE id = $1
 	`
 	return execOne(ctx, r.db.SQL, q, fileID, from, to, size, mtime)
@@ -220,23 +221,26 @@ func (r *FileRepo) Delete(ctx context.Context, fileID string) error {
 	return err
 }
 
-// DeleteMissingOlderThan purges rows whose missing_since is more
-// than ttl ago. Returns the count deleted. Rows where missing_since
-// IS NULL are not affected.
-func (r *FileRepo) DeleteMissingOlderThan(ctx context.Context, ttl time.Duration) (int64, error) {
-	cutoff := time.Now().Add(-ttl)
-
-	const q = `DELETE FROM files WHERE missing_since IS NOT NULL AND missing_since < $1`
-
-	res, err := r.db.SQL.ExecContext(ctx, q, cutoff)
+// ListMissingOlderThan returns the rows flagged missing more than ttl ago.
+func (r *FileRepo) ListMissingOlderThan(ctx context.Context, ttl time.Duration) ([]model.File, error) {
+	q := `
+		SELECT ` + fileCols + `
+		FROM files
+		WHERE missing_since < $1
+		ORDER BY library_id, id
+	`
+	rows, err := r.db.SQL.QueryContext(ctx, q, time.Now().Add(-ttl))
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("rows affected: %w", err)
-	}
-	return n, nil
+	return collect(rows, nil, r.scanFile)
+}
+
+// DeleteMissing removes a row that is still flagged missing. ErrNotFound
+// when the flag was lifted, or the row went, since the caller read it.
+func (r *FileRepo) DeleteMissing(ctx context.Context, fileID string) error {
+	const q = `DELETE FROM files WHERE id = $1 AND missing_since IS NOT NULL`
+	return execOne(ctx, r.db.SQL, q, fileID)
 }
 
 // ListByLibrary returns every files row for libraryID (including

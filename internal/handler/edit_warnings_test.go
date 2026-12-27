@@ -167,13 +167,7 @@ func TestDegradedWriteReachesResponseThroughTheSeam(t *testing.T) {
 	h, bookID := degradedEditHandler(t)
 	ctx := context.Background()
 
-	book, err := h.books.GetByID(ctx, warnTestUserID, bookID)
-	if err != nil {
-		t.Fatalf("load book: %v", err)
-	}
-	book.Title = "Edited Title"
-
-	writeErr := h.lib.UpdateBookMetadata(ctx, book)
+	writeErr := h.lib.UpdateBookMetadata(ctx, bookID, func(b *model.Book) { b.Title = "Edited Title" })
 
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
@@ -218,4 +212,22 @@ func TestApplyMatchReportsDegradedWrite(t *testing.T) {
 		"/api/v1/books/"+bookID+"/metadata", bookID,
 		`{"source":"googlebooks","sourceId":"g1","title":"Provider Title"}`)
 	assertWarnings(t, body, "PUT /books/:id/metadata")
+}
+
+// The preview takes the body the write takes, and writes nothing.
+func TestPreviewMatchWritesNothing(t *testing.T) {
+	h, bookID := degradedEditHandler(t)
+	got := editRequest(t, h.bookScoped(h.EnrichPreviewMatch), http.MethodPost,
+		"/api/v1/books/"+bookID+"/metadata/preview", bookID,
+		`{"source":"googlebooks","sourceId":"g1","title":"Provider Title","authors":["Stored Author"]}`)
+
+	raw, _ := json.Marshal(got["changes"])
+	want := `[{"current":"Stored Title","field":"title","locked":false,"next":"Provider Title"}]`
+	if string(raw) != want {
+		t.Errorf("changes = %s, want %s", raw, want)
+	}
+	book, err := h.books.GetByID(context.Background(), warnTestUserID, bookID)
+	if err != nil || book.Title != "Stored Title" {
+		t.Errorf("title = %q, %v; want it untouched", book.Title, err)
+	}
 }

@@ -78,11 +78,29 @@ func (fs *LocalFS) List(ctx context.Context, prefix string) (storage.Iterator, e
 // each directory eagerly via os.ReadDir and pushes children onto a
 // stack; for very large trees this is O(depth) memory rather than
 // O(total entries), at the cost of one ReadDir call per directory.
+//
+// What it cannot read it steps over and names at the end, in a
+// storage.UnreadError: one lost+found at the top of a drive must not hide
+// the books beside it.
 type localIter struct {
 	fs      *LocalFS
 	pending []string
+	unread  storage.UnreadError
 	done    bool
 	closed  bool
+}
+
+// skip records a path that could not be read.
+func (it *localIter) skip(abs string, err error) error {
+	key, relErr := filepath.Rel(it.fs.root, abs)
+	if relErr != nil {
+		return relErr
+	}
+	if it.unread.Err == nil {
+		it.unread.Err = err
+	}
+	it.unread.Keys = append(it.unread.Keys, filepath.ToSlash(key))
+	return nil
 }
 
 func (it *localIter) Next(ctx context.Context) (storage.ObjectInfo, error) {
@@ -95,6 +113,9 @@ func (it *localIter) Next(ctx context.Context) (storage.ObjectInfo, error) {
 		}
 		if len(it.pending) == 0 {
 			it.done = true
+			if it.unread.Err != nil {
+				return storage.ObjectInfo{}, &it.unread
+			}
 			return storage.ObjectInfo{}, io.EOF
 		}
 		// Pop.
@@ -107,12 +128,18 @@ func (it *localIter) Next(ctx context.Context) (storage.ObjectInfo, error) {
 			if os.IsNotExist(err) {
 				continue
 			}
-			return storage.ObjectInfo{}, err
+			if err := it.skip(next, err); err != nil {
+				return storage.ObjectInfo{}, err
+			}
+			continue
 		}
 		if st.IsDir() {
 			entries, err := os.ReadDir(next)
 			if err != nil {
-				return storage.ObjectInfo{}, err
+				if err := it.skip(next, err); err != nil {
+					return storage.ObjectInfo{}, err
+				}
+				continue
 			}
 			for _, e := range entries {
 				it.pending = append(it.pending, filepath.Join(next, e.Name()))

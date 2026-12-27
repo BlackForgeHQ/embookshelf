@@ -318,6 +318,9 @@ func TestApprovePlacesInsideAMigratedLocalLibrary(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(libRoot, wantLocation)); err != nil {
 		t.Errorf("approved bytes are not inside the library: %v", err)
 	}
+	if _, err := os.Stat(srcPath); !os.IsNotExist(err) {
+		t.Errorf("the staged file outlived its import: err = %v", err)
+	}
 	if _, err := os.Stat(filepath.Join(instanceRoot, wantLocation)); err == nil {
 		t.Errorf("approved bytes landed at %q — the instance root, not the library",
 			filepath.Join(instanceRoot, wantLocation))
@@ -335,7 +338,8 @@ func TestApprovePlacesInsideAMigratedLocalLibrary(t *testing.T) {
 // A book is created with its files row or not at all (#402): nothing
 // reads books.path for bytes, so a book whose files row could not be
 // written could never be opened. A location another file already holds
-// in the library fails the approve, with no book left behind.
+// in the library fails the approve, with no book left behind — and with the
+// staged file still there, so that approving again can work.
 func TestApproveFailsRatherThanCreateABookWithNoFilesRow(t *testing.T) {
 	ctx := t.Context()
 	d := repotest.New(t)
@@ -390,5 +394,21 @@ func TestApproveFailsRatherThanCreateABookWithNoFilesRow(t *testing.T) {
 	}
 	if n != 0 {
 		t.Errorf("books = %d, want 0 — Approve left a book with no files row", n)
+	}
+	if _, err := os.Stat(srcPath); err != nil {
+		t.Fatalf("a failed approve took the staged file with it: %v", err)
+	}
+	if left, err := os.ReadDir(libRoot); err != nil || len(left) != 0 {
+		t.Errorf("a failed approve left %v in the library (%v)", left, err)
+	}
+
+	if _, err := d.SQL.ExecContext(ctx, `DELETE FROM files WHERE library_id = $1`, lib.ID); err != nil {
+		t.Fatalf("free the location: %v", err)
+	}
+	if _, err := svc.Approve(ctx, item.ID, lib.ID); err != nil {
+		t.Fatalf("second Approve: %v", err)
+	}
+	if _, err := os.Stat(srcPath); !os.IsNotExist(err) {
+		t.Errorf("the staged file outlived its import: err = %v", err)
 	}
 }

@@ -52,7 +52,7 @@ func (g *GoodReads) Search(ctx context.Context, q Query) ([]Match, error) {
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 
-	resp, err := g.Client.Do(req)
+	resp, err := do(g.Client, req)
 	if err != nil {
 		return nil, err
 	}

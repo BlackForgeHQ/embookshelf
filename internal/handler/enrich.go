@@ -75,6 +75,22 @@ func writeSearchError(c *gin.Context, op string, err error) {
 	}
 }
 
+// enrichQuery reads what to search by. A field the request names is taken as
+// it is, empty included: the user cleared it. One it leaves out is the book's.
+func enrichQuery(c *gin.Context, book model.Book) provider.Query {
+	field := func(name, stored string) string {
+		if v, sent := c.GetQuery(name); sent {
+			return strings.TrimSpace(v)
+		}
+		return stored
+	}
+	return provider.Query{
+		Title:  field("title", book.Title),
+		Author: field("author", book.Author),
+		ISBN:   field("isbn", book.ISBN),
+	}
+}
+
 // EnrichSearch fans a metadata query across every configured provider and
 // returns merged, confidence-sorted matches. Query params override the
 // book's stored title/author so the user can refine the search from the
@@ -84,13 +100,7 @@ func writeSearchError(c *gin.Context, op string, err error) {
 //	?author=<string>
 //	?isbn=<string>
 func (h *Handler) EnrichSearch(c *gin.Context, s bookScope) {
-	book := s.Book
-
-	q := provider.Query{
-		Title:  firstNonEmpty(strings.TrimSpace(c.Query("title")), book.Title),
-		Author: firstNonEmpty(strings.TrimSpace(c.Query("author")), book.Author),
-		ISBN:   firstNonEmpty(strings.TrimSpace(c.Query("isbn")), book.ISBN),
-	}
+	q := enrichQuery(c, s.Book)
 
 	result, err := h.enrich.Search(c.Request.Context(), q)
 	if err != nil {
@@ -127,13 +137,7 @@ func (h *Handler) EnrichSearch(c *gin.Context, s bookScope) {
 // Client disconnect cancels the request context, which cancels every
 // in-flight provider HTTP call via net/http's context integration.
 func (h *Handler) EnrichStream(c *gin.Context, s bookScope) {
-	book := s.Book
-
-	q := provider.Query{
-		Title:  firstNonEmpty(strings.TrimSpace(c.Query("title")), book.Title),
-		Author: firstNonEmpty(strings.TrimSpace(c.Query("author")), book.Author),
-		ISBN:   firstNonEmpty(strings.TrimSpace(c.Query("isbn")), book.ISBN),
-	}
+	q := enrichQuery(c, s.Book)
 
 	// SSE headers must land before the first write; once Gin buffers
 	// anything else the browser won't upgrade the response.
@@ -210,43 +214,56 @@ type applyMetadataReq struct {
 	ApplyCover      bool     `json:"applyCover,omitempty"`
 }
 
+func (r applyMetadataReq) match() provider.Match {
+	return provider.Match{
+		Source:      provider.Source(r.Source),
+		SourceID:    r.SourceID,
+		Title:       r.Title,
+		Authors:     r.Authors,
+		Description: r.Description,
+		Publisher:   r.Publisher,
+		Year:        r.Year,
+		ISBN:        r.ISBN,
+		Series:      r.Series,
+		Categories:  r.Categories,
+		Language:    r.Language,
+		CoverURL:    r.CoverURL,
+	}
+}
+
+func (r applyMetadataReq) options() service.ApplyOptions {
+	return service.ApplyOptions{MergeCategories: r.MergeCategories, ApplyCover: r.ApplyCover}
+}
+
+// EnrichPreviewMatch says what EnrichApplyMatch would change if it were sent
+// the same body, and writes nothing.
+func (h *Handler) EnrichPreviewMatch(c *gin.Context, s bookScope) {
+	var body applyMetadataReq
+	if !bindJSON(c, &body) {
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"changes": service.PreviewMatch(s.Book, body.match(), body.options()),
+	})
+}
+
 // EnrichApplyMatch persists a user-selected provider match onto the
 // book, respecting per-field locks and optionally unioning categories
 // or pulling the cover.
 func (h *Handler) EnrichApplyMatch(c *gin.Context, s bookScope) {
-	userID, book := s.UserID, s.Book
-
 	var body applyMetadataReq
 	if !bindJSON(c, &body) {
 		return
 	}
 
-	match := provider.Match{
-		Source:      provider.Source(body.Source),
-		SourceID:    body.SourceID,
-		Title:       body.Title,
-		Authors:     body.Authors,
-		Description: body.Description,
-		Publisher:   body.Publisher,
-		Year:        body.Year,
-		ISBN:        body.ISBN,
-		Series:      body.Series,
-		Categories:  body.Categories,
-		Language:    body.Language,
-		CoverURL:    body.CoverURL,
-	}
-
-	updated, err := h.enrich.ApplyMatch(c.Request.Context(), book, match, service.ApplyOptions{
-		MergeCategories: body.MergeCategories,
-		ApplyCover:      body.ApplyCover,
-	}, service.TriggerApplyEnrichment)
+	_, err := h.enrich.ApplyMatch(c.Request.Context(), s.Book.ID,
+		body.match(), body.options(), service.TriggerApplyEnrichment)
 
 	// The write's result goes to the seam whole: it maps a fatal error to
 	// a status and a degradation to warnings on the 200. The reload it
 	// performs is what picks up the cover flags the cover-from-url import
-	// set after UpdateMetadata returned. On a fatal error updated is the
-	// zero Book and the seam answers from err before it looks at the id.
-	h.writeBookDetail(c, userID, updated.ID, err)
+	// set after the metadata was written.
+	h.writeBookDetail(c, s.UserID, s.Book.ID, err)
 }
 
 // toggleFieldLocksReq flips the lock flag for one or more metadata
@@ -259,7 +276,7 @@ type toggleFieldLocksReq struct {
 // EnrichToggleFieldLocks updates per-field lock flags. Unknown keys are
 // rejected so a typo doesn't silently vanish.
 func (h *Handler) EnrichToggleFieldLocks(c *gin.Context, s bookScope) {
-	userID, id, book := s.UserID, s.Book.ID, s.Book
+	userID, id := s.UserID, s.Book.ID
 
 	var body toggleFieldLocksReq
 	if !bindJSON(c, &body) {
@@ -279,11 +296,12 @@ func (h *Handler) EnrichToggleFieldLocks(c *gin.Context, s bookScope) {
 		}
 		parsed[f] = v
 	}
-	for f, v := range parsed {
-		book.Locks.Set(f, v)
-	}
 
-	h.writeBookDetail(c, userID, id, h.lib.UpdateBookMetadata(c.Request.Context(), book))
+	h.writeBookDetail(c, userID, id, h.lib.UpdateBookMetadata(c.Request.Context(), id, func(b *model.Book) {
+		for f, v := range parsed {
+			b.Locks.Set(f, v)
+		}
+	}))
 }
 
 // isbnLookupReq drives POST /books/metadata/isbn-lookup. Walks enabled
@@ -348,6 +366,10 @@ func (h *Handler) EnrichApplyCover(c *gin.Context, s bookScope) {
 	if err != nil {
 		if errors.Is(err, service.ErrBadCoverURL) {
 			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		if errors.Is(err, service.ErrNoCover) {
+			writeError(c, http.StatusNotFound, err.Error())
 			return
 		}
 		writeServerError(c, "cover-from-url", err)

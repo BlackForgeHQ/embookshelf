@@ -348,11 +348,12 @@ func (s *OIDCService) Exchange(ctx context.Context, code, state, userAgent, sess
 	}
 
 	res, err := s.prov.Provision(ctx, ExternalIdentity{
-		Provider: entry.ProviderSlug,
-		Issuer:   issuer,
-		Subject:  claims.Subject,
-		Email:    claims.Email,
-		Name:     claims.Name,
+		Provider:      entry.ProviderSlug,
+		Issuer:        issuer,
+		Subject:       claims.Subject,
+		Email:         claims.Email,
+		EmailVerified: claims.EmailVerified,
+		Name:          claims.Name,
 	})
 	if err != nil {
 		return ExchangeOutcome{}, err
@@ -584,8 +585,11 @@ func (s *OIDCService) githubCallback(ctx context.Context, code string, entry sta
 	return resolvedClaims{
 		Subject: strconv.FormatInt(user.ID, 10),
 		Email:   strings.ToLower(email),
-		Name:    orString(user.Name, user.Login),
-		Picture: user.AvatarURL,
+		// Only a verified address can be the public one on a GitHub profile,
+		// and githubFetchPrimaryEmail skips the others.
+		EmailVerified: true,
+		Name:          orString(user.Name, user.Login),
+		Picture:       user.AvatarURL,
 	}, nil
 }
 
@@ -656,8 +660,10 @@ func githubFetchPrimaryEmail(ctx context.Context, emailsURL, accessToken string)
 type resolvedClaims struct {
 	Subject string
 	Email   string
-	Name    string
-	Picture string
+	// EmailVerified: the provider vouches for Email.
+	EmailVerified bool
+	Name          string
+	Picture       string
 }
 
 func extractClaims(ctx context.Context, disc *cachedDiscovery, token *oauth2.Token, idToken *oidc.IDToken, mapping repo.ClaimMapping) (resolvedClaims, error) {
@@ -692,12 +698,31 @@ func extractClaims(ctx context.Context, disc *cachedDiscovery, token *oauth2.Tok
 		Name:    pick(mapping.Name, "name"),
 		Picture: pick("picture", "picture"),
 	}
+	out.EmailVerified = emailVerified(claims, out.Email)
 	if out.Name == "" {
 		g, _ := claims["given_name"].(string)
 		f, _ := claims["family_name"].(string)
 		out.Name = strings.TrimSpace(g + " " + f)
 	}
 	return out, nil
+}
+
+// emailVerified reports whether the claims vouch for address. The claim speaks
+// about "email" alone, so an address mapped from another claim is not vouched
+// for, and neither is one the provider says nothing about. Some providers send
+// the boolean as a string.
+func emailVerified(claims map[string]any, address string) bool {
+	email, _ := claims["email"].(string)
+	if address == "" || !strings.EqualFold(strings.TrimSpace(email), address) {
+		return false
+	}
+	switch v := claims["email_verified"].(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(v, "true")
+	}
+	return false
 }
 
 // -----------------------------------------------------------------------------

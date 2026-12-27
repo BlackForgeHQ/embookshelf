@@ -125,10 +125,10 @@ func (h *Handler) SettingsLibraries(c *gin.Context) {
 
 // SettingsLibraryDelete tears down a library and every book, library
 // path, shelf assignment, annotation, and reading session that depends
-// on it. Source files on disk are intentionally left alone — library
-// paths point at user-managed roots, so "unregister this library" is
-// not the same as "wipe the bytes". Cover-image files are cleaned up
-// best-effort because they're owned by this service.
+// on it. Source files are left alone — "unregister this library" is not
+// the same as "wipe the bytes" — unless ?purge=true asks for the files the
+// library owns to go too. Cover-image files are cleaned up best-effort
+// because they're owned by this service.
 func (h *Handler) SettingsLibraryDelete(c *gin.Context) {
 	id := c.Param("id")
 	purge := c.Query("purge") == "true"

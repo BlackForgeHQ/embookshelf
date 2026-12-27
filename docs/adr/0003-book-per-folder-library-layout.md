@@ -87,7 +87,7 @@ Order inside `Write`:
 
 Sidecar filename changes from `<basename>.embookshelf.json` (next to each file) to `metadata.embookshelf.json` (at folder root). Single sidecar per Book, not per file. Spillover-vs-full-mirror rule unchanged.
 
-Pre-existing per-file sidecars are read but never written. New writes always emit the folder-root file. See `docs/spec/sidecar-write.spec.md` for full pipeline.
+Pre-existing per-file sidecars are read but never written. New writes always emit the folder-root file. *Amended:* a Book with no folder of its own — loose at the library root (§5), or in a folder it shares with another Book — keeps writing the per-file one, because a folder-root file there would be every such Book's at once. The lazy migration carries it into the new folder under the folder-root name. See `docs/spec/sidecar-write.spec.md` for full pipeline.
 
 ### 9. Cover precedence.
 

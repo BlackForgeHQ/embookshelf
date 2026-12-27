@@ -22,7 +22,7 @@ Auto-enrichment is the silent path — no user clicked "apply." The local extrac
 _, err := s.ApplyMatch(ctx, book, *match, ApplyOptions{
 	MergeCategories: true,
 	OnlyEmpty:       true,
-	ApplyCover:      !book.Locks.Cover && !book.HasCover,
+	ApplyCover:      true, // under OnlyEmpty: a book with no cover, and no lock on it
 }, TriggerAutoEnrichment)
 ```
 
@@ -57,11 +57,19 @@ clearable per book in the edit UI.
 `internal/service/enrichment_apply_test.go`, including a test that fails if
 the lock overlay is reintroduced.
 
+*Amended:* what is locked and what is empty is asked of the row at the
+moment of the write, held until it lands, and not of the copy the job read
+before it asked the providers. A search takes seconds, and the edit it made
+used to write that whole copy back, over a title the user had typed and
+locked in the meantime.
+
 ### 3. ISBN chain preferred over fan-out
 
 If `book.ISBN` is non-empty, `LookupByISBN` runs first. ISBN is an identity match: when Hardcover (or whoever ranks first) returns a hit for `978-…`, that's the right book. Skipping fan-out saves N-1 upstream calls per import — material when a 5k-book bookdrop processes overnight.
 
-If `book.ISBN` is empty, fall back to `Search(Query{Title, Author})` and apply only when top `Confidence ≥ 70`. Rationale: scorer's 65 tier is "title contains" (every Goodreads search hit clears that); 70 demands a stronger token alignment, filtering pure prefix-noise like "Java" matching every Java book ever written.
+If `book.ISBN` is empty, or the chain found nothing, fall back to `Search(Query{Title, Author})` — without the ISBN, which has been asked about — and apply only when top `Confidence ≥ 70`. Rationale: scorer's 65 tier is "title contains" (every Goodreads search hit clears that); 70 demands a stronger token alignment, filtering pure prefix-noise like "Java" matching every Java book ever written.
+
+If that finds nothing either, a cover guessed from the ISBN (ADR-0011 §1) is tried for a book that has none. It is fetched like any provider cover, and a picture too small to be one is refused.
 
 ### 4. Cover applied if-and-only-if both: cover unlocked AND `!book.HasCover`
 

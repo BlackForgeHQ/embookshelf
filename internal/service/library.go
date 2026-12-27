@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -14,7 +13,6 @@ import (
 	"github.com/blackforge/embookshelf/internal/config"
 	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/repo"
-	"github.com/blackforge/embookshelf/internal/storage"
 )
 
 // LibraryKind selects the storage flavour for a new library.
@@ -48,9 +46,6 @@ type CoverDeleter interface {
 type LibraryServiceDeps struct {
 	Backends *repo.StorageBackendRepo
 	SharedS3 config.SharedS3Config
-	// Resolver is used during purge to iterate and delete objects under the
-	// library's backend prefix. May be nil — purge is skipped when nil.
-	Resolver storage.Resolver
 	// DataPath is the root under which managed local-library folders
 	// live. Per ADR 0002, kind=local libraries derive their filesystem
 	// path as `${DataPath}/libraries/{slug}/` — which the root itself
@@ -60,7 +55,7 @@ type LibraryServiceDeps struct {
 	// LibStore resolves a book's Library into the LibraryHandle that
 	// knows where its bytes live. Nil degrades DeleteBook to a row-only
 	// delete — the catalog is still correct, the bytes are left for a
-	// human, and the returned error says so.
+	// human, and the returned error says so — and refuses a purge.
 	LibStore LibraryStore
 	// Covers removes a deleted book's cover art. Nil skips the step.
 	Covers CoverDeleter
@@ -171,64 +166,81 @@ func (s *LibraryService) GetByID(ctx context.Context, id string) (model.Library,
 	return s.repo.GetByID(ctx, id)
 }
 
-// DeleteLibrary removes a library row. When purge is true and the library
-// is backed by an s3 backend, also strips every object under the backend's
-// prefix. The backend row is deleted last; failures during purge are logged
-// but the response still succeeds. Purge errors are non-fatal because the
-// DB row is already gone and the operator can clean the bucket manually.
+// DeleteLibrary removes a library and everything the catalog holds about it,
+// and returns the ids of the books that went. With purge, the library's
+// files go too.
+//
+// What there is to purge is settled before the row goes, because the row is
+// what says so; a library whose files cannot be named is not deleted. Past
+// that point a file that will not go is logged and left for an operator.
 func (s *LibraryService) DeleteLibrary(ctx context.Context, id string, purge bool) ([]string, error) {
-	lib, err := s.repo.GetByID(ctx, id)
-	if err != nil {
-		return nil, err
+	removeFiles := func(context.Context) {}
+	if purge {
+		var err error
+		if removeFiles, err = s.planPurge(ctx, id); err != nil {
+			return nil, fmt.Errorf("library purge: %w", err)
+		}
 	}
 	bookIDs, err := s.repo.DeleteLibrary(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if purge && lib.BackendID != nil {
-		s.purgeBackend(ctx, *lib.BackendID)
-	}
+	removeFiles(context.WithoutCancel(ctx))
 	return bookIDs, nil
 }
 
-// purgeBackend iterates the s3 backend prefix and deletes every object,
-// then drops the backend row. Errors are logged and not returned — the
-// library row is already gone, so the prefix may need manual cleanup.
-func (s *LibraryService) purgeBackend(ctx context.Context, backendID string) {
-	if s.deps.Resolver == nil {
-		return
+// planPurge answers which files are the library's own, and returns what
+// deletes them.
+//
+// An object-store library owns the prefix its backend is rooted at, so it
+// owns whatever is in there. A local one does not own its folder: a library
+// older than ADR-0002 points at a path its admin chose, and the backend
+// under it is rooted at "/". It owns the files its books have on record and
+// the sidecars beside them; anything else is the user's, as it is when one
+// book is deleted (ADR-0003 §12).
+func (s *LibraryService) planPurge(ctx context.Context, id string) (func(context.Context), error) {
+	if s.deps.LibStore == nil {
+		return nil, errNoStorage
 	}
-	store, err := s.deps.Resolver.Resolve(backendID)
+	handle, err := s.deps.LibStore.For(ctx, id)
 	if err != nil {
-		slog.Warn("library purge: resolve backend", "id", backendID, "err", err)
-		return
+		return nil, err
 	}
-	it, err := store.List(ctx, "")
-	if err != nil {
-		slog.Warn("library purge: list", "id", backendID, "err", err)
-		return
+	if handle.Storage == nil {
+		return nil, errNoStorage
 	}
-	defer func() { _ = it.Close() }()
-	for {
-		obj, err := it.Next(ctx)
-		if errors.Is(err, io.EOF) {
-			break
-		}
+
+	var remove func(context.Context)
+	if handle.IsObjectStore() {
+		libs, err := s.repo.List(ctx)
 		if err != nil {
-			slog.Warn("library purge: iterate", "id", backendID, "err", err)
-			break
+			return nil, err
 		}
-		if err := store.Delete(ctx, obj.Key); err != nil {
-			slog.Warn("library purge: delete", "key", obj.Key, "err", err)
-			continue
+		for _, other := range libs {
+			if other.ID != id && other.BackendID != nil && handle.Library.BackendID != nil &&
+				*other.BackendID == *handle.Library.BackendID {
+				return nil, fmt.Errorf("library %q keeps its files in the same place", other.Name)
+			}
 		}
+		remove = handle.deletePrefix
+	} else {
+		locations, err := s.repo.FileLocations(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		remove = func(ctx context.Context) { handle.deleteOwned(ctx, locations) }
 	}
-	// Drop the backend row so future reads through Resolver don't
-	// hit a stale config. ErrStorageBackendInUse should not fire here
-	// because the library row is already gone.
-	if err := s.deps.Backends.Delete(ctx, backendID); err != nil {
-		slog.Warn("library purge: delete backend row", "id", backendID, "err", err)
-	}
+	return func(ctx context.Context) {
+		remove(ctx)
+		if handle.Library.BackendID == nil || s.deps.Backends == nil {
+			return
+		}
+		// Libraries migrated from the same path share one local backend row.
+		err := s.deps.Backends.Delete(ctx, *handle.Library.BackendID)
+		if err != nil && !errors.Is(err, repo.ErrStorageBackendInUse) {
+			slog.Warn("library purge: delete backend row", "id", *handle.Library.BackendID, "err", err)
+		}
+	}, nil
 }
 
 // slugify collapses a human-readable name into a URL-safe slug:
@@ -256,13 +268,13 @@ func slugify(name string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// UpdateBookMetadata persists an edit. A nil error means the whole plan
+// UpdateBookMetadata applies an edit to a book. A nil error means the whole plan
 // landed: the books row, and the sidecar and in-file copies the trigger
 // asked for. A *Degraded means the row landed and a copy did not, which
 // is the user's business — see Degraded. The write pipeline's own facts
 // (Outcome) have no caller on this path and are not passed on.
-func (s *LibraryService) UpdateBookMetadata(ctx context.Context, b model.Book) error {
-	_, err := s.writer.Write(ctx, b, TriggerManualEdit)
+func (s *LibraryService) UpdateBookMetadata(ctx context.Context, bookID string, edit func(*model.Book)) error {
+	_, err := s.writer.Write(ctx, bookID, edit, TriggerManualEdit)
 	return err
 }
 

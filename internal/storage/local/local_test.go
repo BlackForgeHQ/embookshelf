@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -202,6 +203,60 @@ func TestList_PrefixFilter(t *testing.T) {
 	}
 	if count != 2 {
 		t.Errorf("got %d entries, want 2", count)
+	}
+}
+
+// A folder that cannot be read costs its own contents, not its siblings'.
+func TestList_StepsOverAnUnreadableFolderAndNamesIt(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	root := t.TempDir()
+	for _, rel := range []string{"a/one.epub", "locked/two.epub", "z/three.epub"} {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	locked := filepath.Join(root, "locked")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+	fs, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := fs.List(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = it.Close() }()
+	var got []string
+	for {
+		var obj storage.ObjectInfo
+		if obj, err = it.Next(context.Background()); err != nil {
+			break
+		}
+		got = append(got, obj.Key)
+	}
+	slices.Sort(got)
+	if want := []string{"a/one.epub", "z/three.epub"}; !slices.Equal(got, want) {
+		t.Errorf("listed %v, want %v", got, want)
+	}
+	var unread *storage.UnreadError
+	if !errors.As(err, &unread) || !slices.Equal(unread.Keys, []string{"locked"}) {
+		t.Errorf("listing ended with %v, want an UnreadError naming locked", err)
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		t.Errorf("the reason was lost: %v", err)
+	}
+	if _, err := it.Next(context.Background()); !errors.Is(err, io.EOF) {
+		t.Errorf("Next after the end = %v, want io.EOF", err)
 	}
 }
 

@@ -150,9 +150,14 @@ func (s *BookDropService) inserter() bookdropInserter {
 // stagingStem is the part of a client-supplied name reused for the staged
 // file. Leading dots are stripped so an upload called ".epub" becomes
 // "upload-<stamp>.epub" rather than a dotfile the operator never sees in the
-// staging directory, and an empty stem falls back to a placeholder.
+// staging directory, and an empty stem falls back to a placeholder. A long
+// one is cut: a file name holds 255 bytes, which is half as many letters in
+// Cyrillic, and the stamp and the extension need some of them.
 func stagingStem(name, ext string) string {
+	const maxStem = 200
 	stem := strings.TrimLeft(strings.TrimSuffix(name, ext), ".")
+	// Also drops the half of a letter the cut may have left.
+	stem = strings.ToValidUTF8(stem[:min(len(stem), maxStem)], "")
 	if stem == "" {
 		return "upload"
 	}

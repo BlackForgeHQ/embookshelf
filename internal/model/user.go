@@ -34,6 +34,11 @@ type User struct {
 	KindleEmail     string // Send-to-Kindle target; empty when unset. ADR-0021.
 }
 
+// Active is the one answer to whether an account may be used: a pending one
+// has not been let in yet and a denied one has been shut out. Every way in
+// asks it — a password, a session, an SSO identity, an e-reader, a token.
+func (u User) Active() bool { return u.Status == UserStatusActive }
+
 // Display returns a friendly name, falling back to the email.
 func (u User) Display() string {
 	if u.Name != "" {

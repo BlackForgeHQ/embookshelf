@@ -3,17 +3,23 @@
 package service
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif" // the formats a cover's size is read from
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -299,7 +305,8 @@ func (p *poll) err(ctx context.Context) error {
 // fanOut asks every provider in active at once and passes each one's answer
 // to report as it arrives, one call at a time. A provider that failed is
 // reported with its error and does not stop the others (ADR-0013); one with
-// nothing to ask is not reported. The error is about the whole round:
+// nothing to ask is reported only if it has a guess, which counts as no
+// answer. The error is about the whole round:
 // ErrNoProviderAnswered, or the caller having gone.
 func (s *EnrichmentService) fanOut(
 	ctx context.Context,
@@ -315,12 +322,16 @@ func (s *EnrichmentService) fanOut(
 	for _, p := range active {
 		wg.Go(func() {
 			matches, err := s.ask(ctx, p, q)
-			if ctx.Err() != nil || errors.Is(err, provider.ErrNotAsked) {
+			notAsked := errors.Is(err, provider.ErrNotAsked)
+			if ctx.Err() != nil || (notAsked && len(matches) == 0) {
 				return
 			}
 			mu.Lock()
 			defer mu.Unlock()
 			round.count(err)
+			if notAsked {
+				err = nil
+			}
 			report(p.Name(), matches, err)
 		})
 	}
@@ -466,16 +477,23 @@ func (s *EnrichmentService) SearchStream(ctx context.Context, q provider.Query) 
 // providers first, unranked in catalog order behind them (ADR-0011).
 // ErrNoProviderAnswered when every provider asked failed.
 func (s *EnrichmentService) LookupByISBN(ctx context.Context, isbn string) (*provider.Match, provider.Source, error) {
+	match, _, src, err := s.walkISBN(ctx, isbn)
+	return match, src, err
+}
+
+// walkISBN is the chain. Only an answer ends it; the first guess on the way
+// comes back too, for a caller with a use for one.
+func (s *EnrichmentService) walkISBN(ctx context.Context, isbn string) (match, guess *provider.Match, src provider.Source, err error) {
 	isbn = strings.TrimSpace(isbn)
 	if isbn == "" {
-		return nil, "", nil
+		return nil, nil, "", nil
 	}
 	// Same resolver as the two fan-out paths, which is what keeps the
 	// enabled set and the priority order from drifting between them. It
 	// also carries the degrade-closed policy (ADR-0013 §4).
 	active, err := s.activeProviders(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 
 	q := provider.Query{ISBN: isbn}
@@ -489,15 +507,19 @@ func (s *EnrichmentService) LookupByISBN(ctx context.Context, isbn string) (*pro
 		if len(matches) == 0 {
 			continue
 		}
+		if err != nil {
+			guess = cmp.Or(guess, &matches[0])
+			continue
+		}
 		best := matches[0]
 		for i := range matches[1:] {
 			if matches[i+1].Confidence > best.Confidence {
 				best = matches[i+1]
 			}
 		}
-		return &best, p.Name(), nil
+		return &best, guess, p.Name(), nil
 	}
-	return nil, "", walk.err(ctx)
+	return nil, guess, "", walk.err(ctx)
 }
 
 // ApplyOptions controls how a provider candidate is merged onto the
@@ -523,9 +545,129 @@ type ApplyOptions struct {
 	OnlyEmpty bool
 }
 
+// writable reports whether this apply may touch a field: never when the user
+// locked it, and under OnlyEmpty only when it is still blank. The lock is
+// named by its model.LockField constant rather than by reaching into a
+// BookLocks field, so a lock that gains a wire name but no writability check
+// here is visible to the parity test in enrichment_locks_test.go instead of
+// silently unprotected.
+func (o ApplyOptions) writable(book *model.Book, f model.LockField, populated bool) bool {
+	return !book.Locks.Get(f) && (!o.OnlyEmpty || !populated)
+}
+
+// applyTo merges a provider candidate onto the book's own columns. It is the
+// whole of what applying a match does to them; the cover, a file, is
+// ApplyMatch's.
+func (o ApplyOptions) applyTo(book *model.Book, m provider.Match) {
+	if o.writable(book, model.LockTitle, book.Title != "") && m.Title != "" {
+		book.Title = strings.TrimSpace(m.Title)
+	}
+	if o.writable(book, model.LockAuthor, book.Author != "") && len(m.Authors) > 0 {
+		book.Author = strings.Join(m.Authors, ", ")
+	}
+	if o.writable(book, model.LockDescription, book.Description != "") && m.Description != "" {
+		book.Description = m.Description
+	}
+	if o.writable(book, model.LockPublisher, book.Publisher != "") && m.Publisher != "" {
+		book.Publisher = m.Publisher
+	}
+	if o.writable(book, model.LockSeries, book.Series != "") && m.Series != "" {
+		book.Series = m.Series
+	}
+	if o.writable(book, model.LockLanguage, book.Language != "") && m.Language != "" {
+		book.Language = m.Language
+	}
+	// Providers hand back a single "ISBN" slot. Each destination column is
+	// gated by its own lock so that locking one form does not block
+	// updates to the other.
+	isbn13, isbn10 := model.RouteISBN(m.ISBN)
+	if isbn13 != "" && o.writable(book, model.LockISBN, book.ISBN != "") {
+		book.ISBN = isbn13
+	}
+	if isbn10 != "" && o.writable(book, model.LockISBN10, book.ISBN10 != "") {
+		book.ISBN10 = isbn10
+	}
+	if o.writable(book, model.LockPublishDate, book.Year != 0) && m.Year > 0 {
+		book.Year = m.Year
+	}
+	if o.writable(book, model.LockGenres, len(book.Genres) > 0) {
+		if clean := cleanCategorySlice(m.Categories); len(clean) > 0 {
+			if o.MergeCategories {
+				clean = mergeCategorySlices(book.Genres, clean)
+			}
+			book.Genres = clean
+		}
+	}
+}
+
+// MatchChange is one field in which a match differs from the book.
+type MatchChange struct {
+	Field   string `json:"field"`
+	Current string `json:"current"`
+	Next    string `json:"next"`
+	// Locked: applying the match leaves the field as it is.
+	Locked bool `json:"locked"`
+}
+
+// matchFields are the fields a match can change, in the order they are shown.
+var matchFields = []struct {
+	name  string
+	value func(*model.Book) string
+}{
+	{"title", func(b *model.Book) string { return b.Title }},
+	{"author", func(b *model.Book) string { return b.Author }},
+	{"description", func(b *model.Book) string { return b.Description }},
+	{"publisher", func(b *model.Book) string { return b.Publisher }},
+	{"year", func(b *model.Book) string {
+		if b.Year == 0 {
+			return ""
+		}
+		return strconv.Itoa(b.Year)
+	}},
+	{"isbn", func(b *model.Book) string { return b.ISBN }},
+	{"isbn10", func(b *model.Book) string { return b.ISBN10 }},
+	{"series", func(b *model.Book) string { return b.Series }},
+	{"language", func(b *model.Book) string { return b.Language }},
+	{"categories", func(b *model.Book) string { return strings.Join(b.Genres, ", ") }},
+}
+
+// PreviewMatch says what ApplyMatch would change, by applying the match to
+// copies of the book: once as it is, and once with nothing locked, to show
+// what a lock keeps out. It holds no rule of its own about either. A cover is
+// always listed, since nobody has looked at the one behind the address yet.
+func PreviewMatch(book model.Book, m provider.Match, opts ApplyOptions) []MatchChange {
+	applied, unlocked := book, book
+	unlocked.Locks = model.BookLocks{}
+	opts.applyTo(&applied, m)
+	opts.applyTo(&unlocked, m)
+
+	changes := []MatchChange{}
+	for _, f := range matchFields {
+		current, next := f.value(&book), f.value(&unlocked)
+		if current != next {
+			changes = append(changes, MatchChange{f.name, current, next, f.value(&applied) != next})
+		}
+	}
+	if opts.takesCover(&book, m) || opts.takesCover(&unlocked, m) {
+		changes = append(changes, MatchChange{
+			Field: "cover", Next: m.CoverURL, Locked: !opts.takesCover(&book, m),
+		})
+	}
+	return changes
+}
+
+// takesCover reports whether the match's cover would replace the book's.
+func (o ApplyOptions) takesCover(book *model.Book, m provider.Match) bool {
+	return o.ApplyCover && o.writable(book, model.LockCover, book.HasCover) && strings.TrimSpace(m.CoverURL) != ""
+}
+
 // ApplyMatch merges the provider candidate onto the book and persists
 // the result. Locked fields are preserved; categories merge or replace
 // depending on options. Returns the refreshed book.
+//
+// What is locked, and what is still empty, is asked of the row as the write
+// finds it: a search takes seconds, and the user may have typed a title and
+// locked it since.
 //
 // The error is the write's, with a manual edit's meaning: nil says the
 // whole plan landed, a *Degraded says the books row landed and a copy on
@@ -538,71 +680,17 @@ type ApplyOptions struct {
 // and the response still returns 200 with the metadata update applied.
 // That matches how the UI already handles "Use cover" — users can retry
 // independently.
-func (s *EnrichmentService) ApplyMatch(ctx context.Context, book model.Book, m provider.Match, opts ApplyOptions, trigger Trigger) (model.Book, error) {
-	locks := book.Locks
-
-	// writable reports whether this apply may touch a field: never when
-	// the user locked it, and under OnlyEmpty only when it is still blank.
-	// The lock is named by its model.LockField constant rather than by
-	// reaching into a BookLocks field, so a lock that gains a wire name
-	// but no writability check here is visible to the parity test in
-	// enrichment_locks_test.go instead of silently unprotected.
-	writable := func(f model.LockField, populated bool) bool {
-		return !locks.Get(f) && (!opts.OnlyEmpty || !populated)
-	}
-
-	if writable(model.LockTitle, book.Title != "") && m.Title != "" {
-		book.Title = strings.TrimSpace(m.Title)
-	}
-	if writable(model.LockAuthor, book.Author != "") && len(m.Authors) > 0 {
-		book.Author = strings.Join(m.Authors, ", ")
-	}
-	if writable(model.LockDescription, book.Description != "") && m.Description != "" {
-		book.Description = m.Description
-	}
-	if writable(model.LockPublisher, book.Publisher != "") && m.Publisher != "" {
-		book.Publisher = m.Publisher
-	}
-	if writable(model.LockSeries, book.Series != "") && m.Series != "" {
-		book.Series = m.Series
-	}
-	if writable(model.LockLanguage, book.Language != "") && m.Language != "" {
-		book.Language = m.Language
-	}
-	// Providers hand back a single "ISBN" slot. Each destination column is
-	// gated by its own lock so that locking one form does not block
-	// updates to the other.
-	isbn13, isbn10 := model.RouteISBN(m.ISBN)
-	if isbn13 != "" && writable(model.LockISBN, book.ISBN != "") {
-		book.ISBN = isbn13
-	}
-	if isbn10 != "" && writable(model.LockISBN10, book.ISBN10 != "") {
-		book.ISBN10 = isbn10
-	}
-	if writable(model.LockPublishDate, book.Year != 0) && m.Year > 0 {
-		book.Year = m.Year
-	}
-
-	if writable(model.LockGenres, len(book.Genres) > 0) {
-		clean := cleanCategorySlice(m.Categories)
-		if len(clean) > 0 {
-			if opts.MergeCategories {
-				book.Genres = mergeCategorySlices(book.Genres, clean)
-			} else {
-				book.Genres = clean
-			}
-		}
-	}
-
+func (s *EnrichmentService) ApplyMatch(ctx context.Context, bookID string, m provider.Match, opts ApplyOptions, trigger Trigger) (model.Book, error) {
 	// Only a fatal write stops the apply. A degradation means the edit is
 	// in the books row and the caller has a user to warn, not a reason to
 	// skip the cover and hand back an empty book.
-	_, writeErr := s.writer.Write(ctx, book, trigger)
+	out, writeErr := s.writer.Write(ctx, bookID, func(b *model.Book) { opts.applyTo(b, m) }, trigger)
 	if _, fatal := Degradation(writeErr); fatal {
 		return model.Book{}, writeErr
 	}
+	book := out.Book
 
-	if opts.ApplyCover && writable(model.LockCover, book.HasCover) && strings.TrimSpace(m.CoverURL) != "" {
+	if opts.takesCover(&book, m) {
 		if _, err := s.ImportCoverFromURL(ctx, book.ID, m.CoverURL); err != nil {
 			slog.Warn("apply match cover import", "book", book.ID, "err", err)
 		}
@@ -618,46 +706,45 @@ func (s *EnrichmentService) ApplyMatch(ctx context.Context, book model.Book, m p
 // preserved (the local EPUB/PDF extraction is usually trustworthy).
 //
 // Preference order:
-//  1. ISBN chain — if book has an ISBN, walk LookupByISBN.
-//  2. Fan-out via Search, pick the top result if Confidence >= 70.
+//  1. ISBN chain — if book has an ISBN, walk it.
+//  2. Fan-out via Search by title and author, pick the top result if
+//     Confidence >= 70. Not by the ISBN: that has just been asked about.
+//  3. A guess the chain came across: a cover, for a book that has none.
 //
 // The error is why nothing was learned: no provider answered, or the
 // settings or the write failed. The caller is a job, and trying again later
 // is what it is for. A provider that answered with no match is not an error.
 func (s *EnrichmentService) AutoEnrich(ctx context.Context, book model.Book) (bool, error) {
-	var match *provider.Match
+	var match, guess *provider.Match
 	var src provider.Source
 
 	isbn := cmp.Or(strings.TrimSpace(book.ISBN), strings.TrimSpace(book.ISBN10))
 	if isbn != "" {
-		m, p, err := s.LookupByISBN(ctx, isbn)
+		var err error
+		match, guess, src, err = s.walkISBN(ctx, isbn)
 		if err != nil {
 			slog.Warn("auto-enrich isbn lookup", "book", book.ID, "err", err)
 		}
-		match = m
-		src = p
 	}
 
 	if match == nil {
 		result, err := s.Search(ctx, provider.Query{
 			Title:  book.Title,
 			Author: book.Author,
-			ISBN:   isbn,
 		})
 		if err != nil {
 			return false, err
 		}
-		if len(result.Matches) == 0 {
-			return false, nil
-		}
 		// Apply only when the top hit is reasonably confident — the
 		// scorer's 65 tier is "title contains"; 70 filters out pure
 		// token-overlap noise.
-		if result.Matches[0].Confidence < 70 {
-			return false, nil
+		if len(result.Matches) > 0 && result.Matches[0].Confidence >= 70 {
+			match = &result.Matches[0]
+			src = match.Source
 		}
-		m := result.Matches[0]
-		match = &m
+	}
+	if match == nil && guess != nil {
+		match, src = guess, guess.Source
 	}
 	if match == nil {
 		return false, nil
@@ -677,10 +764,10 @@ func (s *EnrichmentService) AutoEnrich(ctx context.Context, book model.Book) (bo
 	// outcome away, and if the plan ever grew a step the comment would
 	// have gone on being wrong quietly. Now a degradation is an error and
 	// rides the return this path already has.
-	_, applyErr := s.ApplyMatch(ctx, book, *match, ApplyOptions{
+	_, applyErr := s.ApplyMatch(ctx, book.ID, *match, ApplyOptions{
 		MergeCategories: true,
 		OnlyEmpty:       true,
-		ApplyCover:      !book.Locks.Cover && !book.HasCover,
+		ApplyCover:      true,
 	}, TriggerAutoEnrichment)
 	if deg, fatal := Degradation(applyErr); fatal {
 		return false, applyErr
@@ -842,6 +929,15 @@ func coverRedirectPolicy() func(req *http.Request, via []*http.Request) error {
 // rejection from transient network failures.
 var ErrBadCoverURL = errors.New("cover URL not allowed")
 
+// ErrNoCover is returned when the address answers with a picture that is not
+// a cover: Amazon sends a single transparent pixel for a book it does not
+// have, and that used to become the book's cover.
+var ErrNoCover = errors.New("the provider has no cover for this book")
+
+// minCoverSide is the least a cover measures each way, in pixels. Real
+// thumbnails are several times that.
+const minCoverSide = 16
+
 // maxCoverBytes is a safety cap for the cover download (10 MB is very generous
 // for a book cover).
 const maxCoverBytes = 10 * 1024 * 1024
@@ -898,6 +994,11 @@ func (s *EnrichmentService) ImportCoverFromURL(ctx context.Context, bookID, rawU
 	mime := fileproc.SniffImageMime(body)
 	if mime == "" {
 		return "", errors.New("not an image")
+	}
+	// WebP has no decoder here, so its size is not known and it goes through.
+	if size, _, err := image.DecodeConfig(bytes.NewReader(body)); err == nil &&
+		(size.Width < minCoverSide || size.Height < minCoverSide) {
+		return "", ErrNoCover
 	}
 
 	sum := sha256.Sum256(body)

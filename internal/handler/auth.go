@@ -88,12 +88,14 @@ func (h *Handler) Login(c *gin.Context) {
 		switch {
 		case errIsOneOf(err, service.ErrInvalidCredentials):
 			writeError(c, http.StatusUnauthorized, "invalid email or password")
+		case errIsOneOf(err, service.ErrAccountNotActive):
+			writeError(c, http.StatusForbidden, err.Error())
 		default:
 			writeServerError(c, "login", err)
 		}
 		return
 	}
-	auth.SetSessionCookie(c, sess.ID, service.SessionTTL, h.Secure())
+	auth.SetSessionCookie(c, sess.ID, h.Secure())
 	c.JSON(http.StatusOK, gin.H{"user": toUserDTO(u)})
 }
 
@@ -160,7 +162,7 @@ func (h *Handler) Signup(c *gin.Context) {
 		}
 		return
 	}
-	auth.SetSessionCookie(c, sess.ID, service.SessionTTL, h.Secure())
+	auth.SetSessionCookie(c, sess.ID, h.Secure())
 	c.JSON(http.StatusCreated, gin.H{"user": toUserDTO(u)})
 }
 

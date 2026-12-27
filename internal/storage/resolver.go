@@ -12,9 +12,8 @@ import "fmt"
 type Resolver interface {
 	// Resolve returns the Storage for the given backend id. The
 	// backend id is what's stored in libraries.backend_id; an empty
-	// string returns the default Storage (the one that doesn't
-	// belong to any specific backend, used during the transition
-	// before backfill assigns backend_id to every library).
+	// string is a library with no backend row, or the BookDrop staging
+	// directory, and returns the local filesystem.
 	Resolve(backendID string) (Storage, error)
 }
 
@@ -23,8 +22,7 @@ type ResolverFunc func(backendID string) (Storage, error)
 
 func (f ResolverFunc) Resolve(backendID string) (Storage, error) { return f(backendID) }
 
-// MapResolver dispatches by backend id. The empty string maps to a
-// configured default (used pre-backfill).
+// MapResolver dispatches by backend id. The empty string maps to Default.
 type MapResolver struct {
 	Default  Storage
 	Backends map[string]Storage // keyed by storage_backends.id

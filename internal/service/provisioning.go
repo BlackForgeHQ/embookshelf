@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -21,7 +22,10 @@ type ExternalIdentity struct {
 	Issuer   string
 	Subject  string
 	Email    string
-	Name     string
+	// EmailVerified is whether the provider vouches that Email belongs to
+	// whoever signed in. Only such an address finds an existing account.
+	EmailVerified bool
+	Name          string
 }
 
 // ProvisionStatus is the semantic outcome of a Provision call. Adapters
@@ -37,7 +41,8 @@ const (
 	ProvisionPendingApproval ProvisionStatus = "pending_approval"
 	// ProvisionDenied — user was explicitly refused by an admin.
 	ProvisionDenied ProvisionStatus = "denied"
-	// ProvisionNotAllowed — policy refused: linking gated off, or
+	// ProvisionNotAllowed — policy refused: linking gated off, an account
+	// with this email that the provider did not vouch for, or
 	// auto-provisioning disabled for a non-first user.
 	ProvisionNotAllowed ProvisionStatus = "not_allowed"
 	// ProvisionEmailRequired — provider supplied no email claim and a
@@ -131,10 +136,19 @@ func (p *Provisioner) Provision(ctx context.Context, ident ExternalIdentity) (Pr
 	//    via a second provider. AllowLocalAccountLinking gates only the
 	//    first identity (a true crossover from local password to SSO);
 	//    once a user has one, further providers attach without the flag.
+	//    An address the provider does not vouch for finds nobody: at a
+	//    provider that lets people type one in, anyone could name an
+	//    administrator's. Such a user signs in the way they do now and
+	//    connects the provider on their account page.
 	if email != "" {
 		existing, gerr := p.users.GetByEmail(ctx, email)
 		if gerr != nil && !errors.Is(gerr, repo.ErrNotFound) {
 			return ProvisionResult{}, gerr
+		}
+		if gerr == nil && !ident.EmailVerified {
+			slog.Warn("sign-in refused: an account has this email and the provider did not send email_verified=true",
+				"provider", ident.Provider, "issuer", ident.Issuer, "user_id", existing.ID)
+			return ProvisionResult{Status: ProvisionNotAllowed}, nil
 		}
 		if gerr == nil {
 			switch existing.Status {

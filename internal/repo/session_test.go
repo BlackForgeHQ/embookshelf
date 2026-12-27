@@ -94,7 +94,7 @@ func TestSessionRepo_RoundTripPreservesEveryField(t *testing.T) {
 	const (
 		userAgent  = "round-trip-agent/1.0 (distinct from every other string)"
 		createTTL  = 72 * time.Hour
-		extendTTL  = 500 * time.Hour
+		slideTTL   = 500 * time.Hour
 		instantTol = 30 * time.Second
 	)
 
@@ -116,7 +116,7 @@ func TestSessionRepo_RoundTripPreservesEveryField(t *testing.T) {
 	assertSessionInstant(t, "Create", "LastUsedAt", created.LastUsedAt, before, instantTol)
 	assertSessionInstant(t, "Create", "ExpiresAt", created.ExpiresAt, before.Add(createTTL), instantTol)
 
-	got, u, err := sessions.GetActive(ctx, created.ID)
+	got, u, err := sessions.GetActive(ctx, created.ID, createTTL)
 	if err != nil {
 		t.Fatalf("GetActive: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestSessionRepo_RoundTripPreservesEveryField(t *testing.T) {
 			got.CreatedAt, created.CreatedAt)
 	}
 	if !got.ExpiresAt.Equal(created.ExpiresAt) {
-		t.Errorf("GetActive: ExpiresAt = %v, want %v — the slide moved the expiry",
+		t.Errorf("GetActive: ExpiresAt = %v, want %v — with less than a day to gain it stays",
 			got.ExpiresAt, created.ExpiresAt)
 	}
 	// The only moment created_at and last_used_at can be told apart: the
@@ -146,22 +146,17 @@ func TestSessionRepo_RoundTripPreservesEveryField(t *testing.T) {
 			u.ID, u.Email, owner.ID)
 	}
 
-	// Extend writes only expires_at. Its statement numbers $2 before $1
-	// on purpose so the (id, ttl) argument order works; this proves the
-	// pairing is right and that the other timestamps stayed put.
-	if err := sessions.Extend(ctx, created.ID, extendTTL); err != nil {
-		t.Fatalf("Extend: %v", err)
-	}
-	extended, _, err := sessions.GetActive(ctx, created.ID)
+	// Used with more than a day to gain, it lasts the whole time again.
+	slid, _, err := sessions.GetActive(ctx, created.ID, slideTTL)
 	if err != nil {
-		t.Fatalf("GetActive after Extend: %v", err)
+		t.Fatalf("GetActive with more to give: %v", err)
 	}
-	assertSessionInstant(t, "Extend", "ExpiresAt", extended.ExpiresAt, before.Add(extendTTL), instantTol)
-	if !extended.CreatedAt.Equal(created.CreatedAt) {
-		t.Errorf("Extend: CreatedAt = %v, want %v — the extend rewrote the creation time",
-			extended.CreatedAt, created.CreatedAt)
+	assertSessionInstant(t, "slide", "ExpiresAt", slid.ExpiresAt, before.Add(slideTTL), instantTol)
+	if !slid.CreatedAt.Equal(created.CreatedAt) {
+		t.Errorf("slide: CreatedAt = %v, want %v — it rewrote the creation time",
+			slid.CreatedAt, created.CreatedAt)
 	}
-	assertSessionFields(t, "Extend", extended, created.ID, owner.ID, userAgent)
+	assertSessionFields(t, "slide", slid, created.ID, owner.ID, userAgent)
 }
 
 // TestSessionRepo_DeleteForUser covers the eviction that makes a password
@@ -203,11 +198,11 @@ func TestSessionRepo_DeleteForUser(t *testing.T) {
 		t.Fatalf("deleted %d, want %d", n, len(aliceSessions))
 	}
 	for _, id := range aliceSessions {
-		if _, _, err := sessions.GetActive(ctx, id); !errors.Is(err, repo.ErrNotFound) {
+		if _, _, err := sessions.GetActive(ctx, id, time.Hour); !errors.Is(err, repo.ErrNotFound) {
 			t.Errorf("session %s still active after eviction (err=%v)", id, err)
 		}
 	}
-	if _, _, err := sessions.GetActive(ctx, bobSession.ID); err != nil {
+	if _, _, err := sessions.GetActive(ctx, bobSession.ID, time.Hour); err != nil {
 		t.Fatalf("bob's session was collateral damage: %v", err)
 	}
 }

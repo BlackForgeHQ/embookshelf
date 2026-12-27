@@ -23,7 +23,7 @@ For `kind=local`:
 
 For library deletion:
 - Default: row delete only; files preserved.
-- `?purge=true`: row delete + recursive folder removal. Mirrors s3 case.
+- `?purge=true`: row delete + ~~recursive folder removal. Mirrors s3 case.~~ *Amended:* removal of the files the library's books have on record, their sidecars, and the folders that leaves empty. A library older than this ADR points at a folder its admin chose, so the folder is not the library's to remove.
 
 For migration:
 - Existing libraries with non-`${DATA_PATH}` paths keep their explicit paths. Only new libraries are managed. No automatic move.

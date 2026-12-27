@@ -194,6 +194,27 @@ func (r *LibraryRepo) DeleteLibrary(ctx context.Context, id string) ([]string, e
 	return bookIDs, nil
 }
 
+// FileLocations returns where every file the library's books own is: their
+// files rows, and the Markdown renditions, which have none (ADR-0033 §4).
+func (r *LibraryRepo) FileLocations(ctx context.Context, id string) ([]string, error) {
+	const q = `
+		SELECT location FROM files WHERE library_id = $1 AND location <> ''
+		UNION
+		SELECT m.location
+		FROM book_markdown_renditions m JOIN books b ON b.id = m.book_id
+		WHERE b.library_id = $1 AND m.location <> ''
+	`
+	rows, err := r.db.SQL.QueryContext(ctx, q, id)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, nil, func(s scanner) (string, error) {
+		var location string
+		err := s.Scan(&location)
+		return location, err
+	})
+}
+
 // SuggestLibrary is the slim shape for library autocomplete rows.
 type SuggestLibrary struct {
 	ID   string

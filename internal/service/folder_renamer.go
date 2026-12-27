@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"log/slog"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/repo"
+	"github.com/blackforge/embookshelf/internal/sidecar"
 	"github.com/blackforge/embookshelf/internal/storage"
 )
 
@@ -463,6 +465,16 @@ func (r *FolderRenamer) migrateToFolderLayout(
 		slog.Warn("folder renamer: record migration",
 			"book_id", b.ID, "folder", finalFolder, "err", err)
 		return renameBroke(err)
+	}
+	// The sidecar was paired with the file at the root. In a folder of the
+	// book's own it is the folder's (LibraryHandle.sidecarFor).
+	if primary, placed := primaryOf(files, b); placed {
+		paired := sidecar.LegacyKeyFor(filepath.Join(root.dir, strings.TrimPrefix(primary.Location, root.dir+"/")))
+		if _, err := os.Stat(paired); err == nil {
+			if err := moveFile(paired, sidecar.KeyFor(finalAbs+"/")); err != nil {
+				slog.Warn("folder renamer: move sidecar", "book_id", b.ID, "file", paired, "err", err)
+			}
+		}
 	}
 	return renameDone(finalFolder)
 }

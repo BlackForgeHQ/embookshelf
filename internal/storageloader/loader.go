@@ -11,6 +11,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/blackforge/embookshelf/internal/config"
 	"github.com/blackforge/embookshelf/internal/model"
@@ -20,45 +22,68 @@ import (
 	s3backend "github.com/blackforge/embookshelf/internal/storage/s3"
 )
 
-// LoadStorageBackends reads storage_backends rows from the database and
-// constructs a Storage instance per row. Returns a Resolver that maps
-// backend IDs to Storage instances; the first backend found is also the
-// default (used by libraries without a backend_id assignment).
+// lookupTimeout bounds the one row read Resolve may make: the Resolver
+// interface carries no context.
+const lookupTimeout = 10 * time.Second
+
+// LoadStorageBackends builds a Storage for every storage_backends row and
+// returns the Resolver over them.
 //
-// When the storage_backends table is empty (pre-Plan-B deployments),
-// the resolver's default falls back to a LocalFS rooted at "/" so
-// existing single-library installs keep booting unchanged.
+// The empty id is always the local filesystem. A library with no backend
+// row is a local one (LibraryService.Create writes a row for S3 only), and
+// so is the BookDrop staging directory. It used to be the oldest row of any
+// kind, so on an install whose first row was an S3 library every local
+// library and every dropped file was looked for in that bucket.
 func LoadStorageBackends(ctx context.Context, backendRepo *repo.StorageBackendRepo) (storage.Resolver, error) {
 	rows, err := backendRepo.List(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list storage backends: %w", err)
 	}
 
-	backends := make(map[string]storage.Storage, len(rows))
-	var defaultStore storage.Storage
-
+	known := storage.MapResolver{Backends: make(map[string]storage.Storage, len(rows))}
+	if known.Default, err = local.New("/"); err != nil {
+		return nil, fmt.Errorf("storage: default: %w", err)
+	}
 	for _, row := range rows {
 		store, err := buildBackend(ctx, row)
 		if err != nil {
 			return nil, fmt.Errorf("storage_backends/%s (%s): %w", row.ID, row.Kind, err)
 		}
-		backends[row.ID] = store
-		if defaultStore == nil {
-			defaultStore = store
-		}
+		known.Backends[row.ID] = store
 	}
+	return &tableResolver{rows: backendRepo, known: known}, nil
+}
 
-	// Legacy fallback: single-library installs that predate the Plan-B
-	// storage_backends table keep booting with LocalFS at "/".
-	if defaultStore == nil {
-		fallback, err := local.New("/")
-		if err != nil {
-			return nil, fmt.Errorf("storage: default fallback: %w", err)
-		}
-		defaultStore = fallback
+// tableResolver answers from the rows it has built, and reads the table for
+// an id it has not: a library created since boot.
+type tableResolver struct {
+	rows  *repo.StorageBackendRepo
+	mu    sync.Mutex
+	known storage.MapResolver
+}
+
+func (r *tableResolver) Resolve(backendID string) (storage.Storage, error) {
+	r.mu.Lock()
+	store, err := r.known.Resolve(backendID)
+	r.mu.Unlock()
+	if err == nil || backendID == "" {
+		return store, err
 	}
-
-	return &storage.MapResolver{Default: defaultStore, Backends: backends}, nil
+	// Outside the lock: building an S3 backend asks the bucket a question,
+	// and nobody else's lookup should wait for the answer.
+	ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
+	defer cancel()
+	row, err := r.rows.Get(ctx, backendID)
+	if err != nil {
+		return nil, fmt.Errorf("storage backend %s: %w", backendID, err)
+	}
+	if store, err = buildBackend(ctx, row); err != nil {
+		return nil, fmt.Errorf("storage_backends/%s (%s): %w", row.ID, row.Kind, err)
+	}
+	r.mu.Lock()
+	r.known.Backends[row.ID] = store
+	r.mu.Unlock()
+	return store, nil
 }
 
 // buildBackend constructs a Storage for one storage_backends row.

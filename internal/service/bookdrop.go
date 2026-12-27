@@ -273,7 +273,7 @@ func (s *BookDropService) Approve(ctx context.Context, id, libraryID string) (mo
 	if !claimed {
 		return model.Book{}, fmt.Errorf("approve: %w", ErrBookDropNotReviewable)
 	}
-	book, err := s.importClaimed(ctx, item, libraryID, handle.Placer)
+	book, err := s.importClaimed(ctx, item, handle)
 	if err != nil {
 		release := model.BookDropTransition{To: item.State, From: []model.BookDropState{model.BookDropProcessing}}
 		// The caller hanging up is one way to get here, and the item must
@@ -283,17 +283,22 @@ func (s *BookDropService) Approve(ctx context.Context, id, libraryID string) (mo
 		}
 		return book, err
 	}
-	s.requestAutoEnrich(ctx, book.ID)
+	s.requestAutoEnrich(context.WithoutCancel(ctx), book.ID)
 	return book, nil
 }
 
-// importClaimed moves the item's file into the library and creates the
-// book around it. The caller holds the item (BookDropClaim).
-func (s *BookDropService) importClaimed(ctx context.Context, item model.BookDropItem, libraryID string, placer Placer) (model.Book, error) {
+// importClaimed puts the item's file into the library and creates the book
+// around it. The caller holds the item (BookDropClaim).
+//
+// An error means there is no book, and the staged file is still there for
+// another try. It goes only once the book has its bytes, and from then on
+// nothing fails the import: an item handed back beside a book that exists
+// would be approved into a second one.
+func (s *BookDropService) importClaimed(ctx context.Context, item model.BookDropItem, handle *LibraryHandle) (model.Book, error) {
 	book := bookFromStaged(item)
-	book.LibraryID = libraryID
+	book.LibraryID = handle.Library.ID
 
-	res, perr := placer.Place(ctx, PlaceSource{
+	res, perr := handle.Placer.Place(ctx, PlaceSource{
 		Path:   item.Path,
 		Format: item.Format,
 		Author: book.Author,
@@ -315,6 +320,10 @@ func (s *BookDropService) importClaimed(ctx context.Context, item model.BookDrop
 	// A book without one cannot be opened — nothing reads books.path for
 	// bytes — so a files row that cannot be written fails the approve,
 	// a location another book already holds included.
+	//
+	// The caller hanging up no longer matters here: a statement cut off
+	// mid-commit would leave no way to tell whether there is a book.
+	ctx = context.WithoutCancel(ctx)
 	created, err := s.books.CreatePlaced(ctx, book, model.File{
 		Location:    res.Location,
 		Size:        res.Size,
@@ -322,7 +331,17 @@ func (s *BookDropService) importClaimed(ctx context.Context, item model.BookDrop
 		ContentHash: item.ContentHash,
 	})
 	if err != nil {
+		// An upload can land on a key that another approval took meanwhile,
+		// and then the object is the other book's too.
+		if handle.IsObjectStore() && errors.Is(err, repo.ErrFileLocationTaken) {
+			slog.Warn("approve: left the upload where another file is on record", "id", item.ID, "location", res.Location)
+		} else if uErr := handle.unplace(ctx, res.Location); uErr != nil {
+			slog.Warn("approve: take back the placed file", "id", item.ID, "location", res.Location, "err", uErr)
+		}
 		return model.Book{}, fmt.Errorf("approve: create book: %w", err)
+	}
+	if err := os.Remove(item.Path); err != nil && !os.IsNotExist(err) {
+		slog.Warn("approve: remove the staged file", "id", item.ID, "path", item.Path, "err", err)
 	}
 
 	if item.HasCover {
@@ -348,7 +367,8 @@ func (s *BookDropService) importClaimed(ctx context.Context, item model.BookDrop
 	}
 
 	if _, err := s.bdrop.MarkImported(ctx, item.ID, created.ID); err != nil {
-		return created, err
+		slog.Error("approve: the book is in the library, but its item still reads as processing",
+			"id", item.ID, "book_id", created.ID, "err", err)
 	}
 	s.broadcast(item.ID)
 	return created, nil

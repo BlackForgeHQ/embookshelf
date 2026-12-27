@@ -234,7 +234,12 @@ export default function FindMetadata() {
             <div className="t-label mb-2">Providers</div>
             <ProviderStatusChips providers={providerStates} />
           </div>
-          <Button onClick={startSearch} disabled={streaming}>
+          <Button
+            onClick={startSearch}
+            disabled={
+              streaming || !(searchTitle + searchAuthor + searchIsbn).trim()
+            }
+          >
             <Icon name="refresh" size={13} />{" "}
             {streaming ? "Searching…" : "Search again"}
           </Button>
@@ -351,6 +356,7 @@ export default function FindMetadata() {
         <div className="hidden xl:block">
           {selected && (
             <CompareApplyPanel
+              key={`${selected.source}:${selected.sourceId}`}
               book={b}
               match={selected}
               onClose={() => setSelected(null)}

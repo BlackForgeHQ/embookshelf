@@ -12,6 +12,8 @@ accepted (2026-05-03)
 
 Used by `POST /api/books/metadata/isbn-lookup` (bare-ISBN bulk import) and the bookdrop `AutoEnrich` headless path. Latency is one provider's response, not the slowest's. Upstream quota cost is one provider per book, not N. ISBN is an identity match — when Google Books returns a hit for `978-…`, querying Open Library + Hardcover for the same ISBN almost never produces a *better* answer, only a different one.
 
+**What counts as a hit** (added 2026-12-27): a match the provider gave as its answer. Amazon has no lookup to ask; its adapter makes a cover address out of any ISBN and returns it beside `ErrNotAsked`, as a **guess**. A guess does not end the chain, is not an answer in ADR-0013's sense, and says nothing about the provider's health. Counting it as a hit gave books Amazon had never heard of a blank cover, kept lower-ranked providers from being asked, and reported success to the auto-enrich job during an outage.
+
 ### 2. Priority is one global integer per provider, not per-field
 
 `provider_settings.priority` is a single nullable `int`. Same chain serves ISBN lookup *and* (eventually) any other ordered walk we add. BookLore's spec uses per-field chains (`fieldOptions.title.{p1..p4}`, `fieldOptions.author.{p1..p4}`); we deliberately did not adopt that — for self-hosted single-user / small-team installs, one chain is enough and the settings UI stays a single sortable list instead of a matrix.

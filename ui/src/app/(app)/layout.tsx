@@ -3,18 +3,15 @@
 import { useEffect, useState } from "react"
 import type { ReactNode } from "react"
 
-import { meQuery } from "@/api/auth"
-import { useRealtime } from "@/api/realtime"
 import { instanceSummaryQuery } from "@/api/settings"
 import { useApiQuery } from "@/api/query"
 import { CommandPalette } from "@/components/CommandPalette"
 import { AppSidebar } from "@/components/Sidebar"
 import { ShelfDraftProvider } from "@/components/ShelfDraftProvider"
+import { SignedIn } from "@/components/SignedIn"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { volumes } from "@/lib/format"
-import { paths } from "@/lib/routes"
-import { useAppRouter } from "@/lib/navigation"
 
 // Route-group layout: every in-app screen (dashboard, library, book detail,
 // bookdrop, settings, notebook, metadata editor) renders inside this shell
@@ -22,49 +19,16 @@ import { useAppRouter } from "@/lib/navigation"
 // The reader is intentionally OUTSIDE this group — it's a full-screen
 // takeover.
 //
-// The layout enforces authentication: nothing in the group renders until
-// /me answers, and a signed-out answer redirects to /login with the
-// current URL as `next`. The me query lives in the shared QueryClient, so
-// the sidebar and every page reuse it without refetching.
+// Nothing in the group renders until <SignedIn> knows who is there.
 export default function AuthedLayout({ children }: { children: ReactNode }) {
-  const me = useApiQuery(meQuery)
-  const router = useAppRouter()
-  const signedOut = me.isSuccess && !me.data
-
-  useEffect(() => {
-    if (!signedOut) return
-    const here = window.location.pathname + window.location.search
-    router.replace(paths.login({ next: here }))
-  }, [signedOut, router])
-
-  if (me.isError) {
-    return (
-      <main className="container mx-auto p-4 pt-16">
-        <p className="t-small">
-          Could not reach the server.{" "}
-          <button
-            type="button"
-            className="underline"
-            onClick={() => void me.refetch()}
-          >
-            Retry
-          </button>
-        </p>
-      </main>
-    )
-  }
-  // The static prerender and the first client render both land here, so
-  // the HTML the export ships and the tree React hydrates agree.
-  if (!me.data) return null
-  return <AppLayout>{children}</AppLayout>
+  return (
+    <SignedIn>
+      <AppLayout>{children}</AppLayout>
+    </SignedIn>
+  )
 }
 
 function AppLayout({ children }: { children: ReactNode }) {
-  // Only runs inside the authed shell — signed-out visitors are redirected
-  // above and never mount this component, so the EventSource never fires
-  // without a valid session cookie.
-  useRealtime()
-
   const [paletteOpen, setPaletteOpen] = useState(false)
 
   useEffect(() => {

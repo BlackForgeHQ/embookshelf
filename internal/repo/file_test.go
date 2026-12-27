@@ -241,7 +241,7 @@ func TestFileRepo_crud(t *testing.T) {
 		t.Fatalf("MissingSince should be nil after ClearMissing, got %v", afterClear.MissingSince)
 	}
 
-	// --- 11. DeleteMissingOlderThan ---
+	// --- 11. ListMissingOlderThan, DeleteMissing ---
 	// Insert a file that went missing 25h ago (should be deleted).
 	old := time.Now().Add(-25 * time.Hour)
 	oldFile, err := fr.Insert(ctx, model.File{
@@ -274,12 +274,22 @@ func TestFileRepo_crud(t *testing.T) {
 	if err := fr.MarkMissing(ctx, recentFile.ID, recent); err != nil {
 		t.Fatalf("MarkMissing recentFile: %v", err)
 	}
-	deleted, err := fr.DeleteMissingOlderThan(ctx, 24*time.Hour)
+	expired, err := fr.ListMissingOlderThan(ctx, 24*time.Hour)
 	if err != nil {
-		t.Fatalf("DeleteMissingOlderThan: %v", err)
+		t.Fatalf("ListMissingOlderThan: %v", err)
 	}
-	if deleted != 1 {
-		t.Fatalf("DeleteMissingOlderThan count=%d want 1", deleted)
+	if len(expired) != 1 || expired[0].ID != oldFile.ID {
+		t.Fatalf("ListMissingOlderThan = %+v, want only the old file", expired)
+	}
+	if err := fr.DeleteMissing(ctx, oldFile.ID); err != nil {
+		t.Fatalf("DeleteMissing: %v", err)
+	}
+	// Writing or reading a file's bytes proves it is there.
+	if err := fr.SetContentHash(ctx, recentFile.ID, []byte("hash"), 1, now); err != nil {
+		t.Fatalf("SetContentHash: %v", err)
+	}
+	if err := fr.DeleteMissing(ctx, recentFile.ID); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("DeleteMissing of a file that is back = %v, want ErrNotFound", err)
 	}
 	// recentFile should still exist.
 	_, err = fr.GetByLocation(ctx, lib.ID, "recent/missing.epub")

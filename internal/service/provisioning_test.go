@@ -140,11 +140,12 @@ func (f *fakeProvIdentities) TouchLastLogin(_ context.Context, id string) error 
 
 func googleIdent() ExternalIdentity {
 	return ExternalIdentity{
-		Provider: "google",
-		Issuer:   "https://accounts.google.com",
-		Subject:  "sub-1",
-		Email:    "reader@example.com",
-		Name:     "Reader",
+		Provider:      "google",
+		Issuer:        "https://accounts.google.com",
+		Subject:       "sub-1",
+		Email:         "reader@example.com",
+		EmailVerified: true,
+		Name:          "Reader",
 	}
 }
 
@@ -229,6 +230,28 @@ func TestProvisionAutoLinkActiveUser(t *testing.T) {
 	}
 	if len(idents.relinked) != 1 || idents.relinked[0] != "u1" {
 		t.Errorf("RelinkProvider calls = %v, want [u1]", idents.relinked)
+	}
+}
+
+// Anyone can type an administrator's address into a provider that does not
+// check it. Neither the flag nor an identity already on the account opens it.
+func TestProvisionAutoLinkRefusesAnAddressNobodyVouchedFor(t *testing.T) {
+	users := newFakeProvUsers()
+	users.add(model.User{ID: "u1", Email: "reader@example.com", Status: model.UserStatusActive})
+	idents := newFakeProvIdentities()
+	idents.countByUser["u1"] = 1
+	ident := googleIdent()
+	ident.EmailVerified = false
+
+	details := repo.DefaultOIDCAutoProvisionDetails()
+	details.AllowLocalAccountLinking = true
+	res := provisionWith(t, users, idents, details, ident)
+
+	if res.Status != ProvisionNotAllowed || res.User.ID != "" {
+		t.Errorf("result = %+v, want a refusal that names nobody", res)
+	}
+	if len(idents.relinked) != 0 {
+		t.Errorf("RelinkProvider calls = %v, want none", idents.relinked)
 	}
 }
 

@@ -336,7 +336,6 @@ func buildServices(ctx context.Context, w wiring, r repos) (services, error) {
 	libSvc := service.NewLibraryService(r.lib, r.book, service.LibraryServiceDeps{
 		Backends: r.backend,
 		SharedS3: w.cfg.SharedS3,
-		Resolver: w.resolver,
 		DataPath: w.cfg.DataPath,
 		LibStore: libStore,
 		Covers:   w.covers,

@@ -212,17 +212,24 @@ func moveFile(src, dest string) error {
 	return nil
 }
 
-func copyFile(src, dest string) error {
+// copyFile writes src's bytes to a new file at dest. It never overwrites one,
+// and leaves nothing at dest when it fails.
+func copyFile(src, dest string) (err error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("open src: %w", err)
 	}
 	defer func() { _ = in.Close() }()
-	out, err := os.Create(dest)
+	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return fmt.Errorf("create dest: %w", err)
 	}
-	defer func() { _ = out.Close() }()
+	defer func() {
+		_ = out.Close()
+		if err != nil {
+			_ = os.Remove(dest)
+		}
+	}()
 	if _, err := io.Copy(out, in); err != nil {
 		return fmt.Errorf("copy: %w", err)
 	}
@@ -230,6 +237,18 @@ func copyFile(src, dest string) error {
 		return fmt.Errorf("fsync: %w", err)
 	}
 	return nil
+}
+
+// pruneEmptyFolders removes folder and each parent that leaves empty, up to
+// the library root.
+func pruneEmptyFolders(root libRoot, folder string) {
+	for {
+		// os.Remove takes an empty folder and refuses any other.
+		if _, err := root.rel(folder); err != nil || os.Remove(folder) != nil {
+			return
+		}
+		folder = filepath.Dir(folder)
+	}
 }
 
 // freeFilePath is the file-level collision probe: " (2)", " (3)", …

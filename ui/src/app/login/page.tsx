@@ -23,7 +23,7 @@ const OIDC_ERROR_MESSAGES: Record<string, string> = {
   stateMismatch:
     "The SSO login timed out or was tampered with. Please try again.",
   userNotProvisioned:
-    "Your SSO account is not authorised for this instance. Contact an administrator.",
+    "Your SSO account is not authorised for this instance. If you have a password here, sign in with it and connect the provider on your account page. Otherwise contact an administrator.",
   disabled: "SSO is not currently enabled on this instance.",
   notConfigured: "SSO is not configured on this instance.",
   invalidRequest:

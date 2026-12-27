@@ -128,7 +128,7 @@ func (h *Handler) OIDCCallback(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/account?linked="+out.Provider)
 		return
 	}
-	auth.SetSessionCookie(c, out.Session.ID, service.SessionTTL, h.Secure())
+	auth.SetSessionCookie(c, out.Session.ID, h.Secure())
 	c.Redirect(http.StatusFound, "/")
 }
 

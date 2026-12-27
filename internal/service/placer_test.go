@@ -51,10 +51,10 @@ func TestLocalPlacer_FolderLayout(t *testing.T) {
 
 	on := filepath.Join(root, wantLocation)
 	if _, err := os.Stat(on); err != nil {
-		t.Fatalf("stat moved file: %v", err)
+		t.Fatalf("stat placed file: %v", err)
 	}
-	if _, err := os.Stat(src); !os.IsNotExist(err) {
-		t.Errorf("source still exists after place: err=%v", err)
+	if _, err := os.Stat(src); err != nil {
+		t.Errorf("Place took the source; that is for the import to do: %v", err)
 	}
 }
 

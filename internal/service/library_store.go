@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"path/filepath"
 	"time"
 
 	"github.com/blackforge/embookshelf/internal/model"
@@ -436,21 +437,58 @@ func (h *LibraryHandle) ownedLocations(ctx context.Context, book model.Book) ([]
 	if markdown != "" {
 		owned = append(owned, markdown)
 	}
-	// The sidecar is one per folder, so it is this book's only when the
-	// folder is. The library root never is, and an absolute location does
-	// not say whether that is where the file sits.
-	var sharedErr error
-	if primary, placed := primaryOf(files, book); placed && !path.IsAbs(primary.Location) {
-		folder := folderOf(primary.Location)
-		shared := folder == ""
-		if !shared && h.folders != nil {
-			shared, sharedErr = h.folders.FolderShared(ctx, h.Library.ID, book.ID, folder)
-		}
-		if !shared && sharedErr == nil {
-			owned = append(owned, sidecar.KeyFor(primary.Location))
+	var sideErr error
+	if primary, placed := primaryOf(files, book); placed {
+		var side string
+		if side, sideErr = h.sidecarFor(ctx, book.ID, primary.Location); sideErr == nil {
+			owned = append(owned, side)
 		}
 	}
-	return owned, errors.Join(filesErr, mdErr, sharedErr)
+	return owned, errors.Join(filesErr, mdErr, sideErr)
+}
+
+// sidecarFor is where the sidecar of the book whose own file is at location
+// belongs: at the top of the book's folder, or, when the folder is not the
+// book's alone, paired with the file. The library root is never one book's.
+// Everything that writes, moves or deletes a sidecar asks this.
+//
+// ponytail: two loose books whose files differ only in extension share one
+// paired name. An edit moves a loose book into its own folder, so they meet
+// only until then.
+func (h *LibraryHandle) sidecarFor(ctx context.Context, bookID, location string) (string, error) {
+	rel, inside := h.relative(location)
+	folder := folderOf(rel)
+	if !inside || folder == "" {
+		return sidecar.LegacyKeyFor(location), nil
+	}
+	shared, err := h.folderShared(ctx, bookID, folder)
+	if err != nil {
+		return "", err
+	}
+	if shared {
+		return sidecar.LegacyKeyFor(location), nil
+	}
+	return sidecar.KeyFor(location), nil
+}
+
+// folderShared reports whether a library-relative folder holds files of a
+// book other than bookID.
+func (h *LibraryHandle) folderShared(ctx context.Context, bookID, folder string) (bool, error) {
+	if h.folders == nil {
+		return false, nil
+	}
+	return h.folders.FolderShared(ctx, h.Library.ID, bookID, folder)
+}
+
+// relative is a files.location in its library-relative form. A row from
+// before storage-v2 can hold an absolute one (ADR-0030); false says it is
+// not inside this library.
+func (h *LibraryHandle) relative(location string) (string, bool) {
+	if !path.IsAbs(location) {
+		return location, true
+	}
+	rel, err := newLibRoot(libraryLocalRoot(h.Library)).rel(location)
+	return rel, err == nil
 }
 
 // BookFile returns one of a book's files rows by id. Used by callers
@@ -652,10 +690,10 @@ var ErrNoWalkRoot = errors.New("library has no local root to walk")
 // promise it for every spelling of the root.
 //
 // The listing is materialised: its one consumer diffs it against the
-// whole files table, so streaming buys nothing. A walk that fails
-// partway returns what it collected *and* the error — a caller that
-// treats a half-finished listing as the truth marks the rest of the
-// library missing, so it needs to see both.
+// whole files table, so streaming buys nothing. A walk that could not read
+// some folders returns the rest and a *scan.PartialWalk naming them; any
+// other error means the listing broke off and says nothing about what it
+// did not reach.
 //
 // The iteration is here rather than behind a helper in the scan package
 // because there was never a second caller to justify one: what scan
@@ -684,6 +722,18 @@ func (h *LibraryHandle) Walk(ctx context.Context) ([]scan.WalkEntry, error) {
 		obj, err := it.Next(ctx)
 		if errors.Is(err, io.EOF) {
 			return walked, nil
+		}
+		var unread *storage.UnreadError
+		if errors.As(err, &unread) {
+			partial := &scan.PartialWalk{Err: unread}
+			for _, key := range unread.Keys {
+				place := scan.WalkEntry{Key: key}
+				if key != base {
+					place.Location = trimWalkBase(key, base)
+				}
+				partial.Unread = append(partial.Unread, place)
+			}
+			return walked, partial
 		}
 		if err != nil {
 			return walked, err
@@ -718,6 +768,38 @@ func (h *LibraryHandle) Open(ctx context.Context, location string) (storage.Sour
 		return nil, errNoStorage
 	}
 	return h.Storage.Open(ctx, h.StorageKey(location))
+}
+
+// unplace takes back a file the Placer put at a location, and the folders
+// made for it: the book it was for does not exist.
+func (h *LibraryHandle) unplace(ctx context.Context, location string) error {
+	if h.Storage == nil {
+		return errNoStorage
+	}
+	key := h.StorageKey(location)
+	if err := h.Storage.Delete(ctx, key); err != nil {
+		return err
+	}
+	if !h.IsObjectStore() {
+		pruneEmptyFolders(newLibRoot(filepath.Clean(libraryLocalRoot(h.Library))), filepath.Dir(filepath.Clean(key)))
+	}
+	return nil
+}
+
+// Exists reports whether there is a file at a library-relative location.
+// An error is a question that got no answer, never a no.
+func (h *LibraryHandle) Exists(ctx context.Context, location string) (bool, error) {
+	if h.Storage == nil {
+		return false, errNoStorage
+	}
+	if _, ok := h.keys().root(); !ok {
+		return false, ErrNoPlaceRoot
+	}
+	_, err := h.Storage.Head(ctx, h.StorageKey(location))
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // ErrNoPlaceRoot says a local library has no root configured, so there
