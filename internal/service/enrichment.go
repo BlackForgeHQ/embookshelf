@@ -18,8 +18,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/blackforge/embookshelf/internal/fileproc"
 	"github.com/blackforge/embookshelf/internal/model"
 	"github.com/blackforge/embookshelf/internal/provider"
@@ -254,11 +252,87 @@ func providerSources(ps []provider.Provider) []provider.Source {
 	return out
 }
 
+// ErrNoProviderAnswered means every provider that was asked failed, so
+// whether there is a match is still unknown. One answer, an empty one
+// included, is a result (ADR-0013).
+var ErrNoProviderAnswered = errors.New("no metadata provider answered")
+
+// ask queries one provider and records how it went. An error the caller's
+// own context caused is the caller's: it is returned as such and leaves the
+// provider's health alone.
+func (s *EnrichmentService) ask(ctx context.Context, p provider.Provider, q provider.Query) ([]provider.Match, error) {
+	matches, err := p.Search(ctx, q)
+	switch {
+	case err == nil:
+		s.recordProviderSuccess(p.Name())
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case !errors.Is(err, provider.ErrNotAsked):
+		slog.Warn("provider search failed", "provider", p.Name(), "err", err)
+		s.recordProviderError(p.Name(), err)
+	}
+	return matches, err
+}
+
+// poll counts what asking several providers came to.
+type poll struct{ answered, failed int }
+
+func (p *poll) count(err error) {
+	switch {
+	case err == nil:
+		p.answered++
+	case !errors.Is(err, provider.ErrNotAsked):
+		p.failed++
+	}
+}
+
+func (p *poll) err(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if p.failed > 0 && p.answered == 0 {
+		return ErrNoProviderAnswered
+	}
+	return nil
+}
+
+// fanOut asks every provider in active at once and passes each one's answer
+// to report as it arrives, one call at a time. A provider that failed is
+// reported with its error and does not stop the others (ADR-0013); one with
+// nothing to ask is not reported. The error is about the whole round:
+// ErrNoProviderAnswered, or the caller having gone.
+func (s *EnrichmentService) fanOut(
+	ctx context.Context,
+	active []provider.Provider,
+	q provider.Query,
+	report func(from provider.Source, matches []provider.Match, err error),
+) error {
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		round poll
+	)
+	for _, p := range active {
+		wg.Go(func() {
+			matches, err := s.ask(ctx, p, q)
+			if ctx.Err() != nil || errors.Is(err, provider.ErrNotAsked) {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			round.count(err)
+			report(p.Name(), matches, err)
+		})
+	}
+	wg.Wait()
+	return round.err(ctx)
+}
+
 // Search queries every enabled provider in parallel and returns a merged,
-// sorted slice. A provider failure is logged but does not abort the
-// fan-out. Disabled providers are skipped without hitting the network.
+// sorted slice. Disabled providers are skipped without hitting the network.
 // Results are cached in-process for enrichCacheTTL so repeated UI opens
-// with the same query don't re-hit upstream.
+// with the same query don't re-hit upstream. ErrNoProviderAnswered when all
+// of them failed.
 func (s *EnrichmentService) Search(ctx context.Context, q provider.Query) (SearchResult, error) {
 	if len(s.providers) == 0 {
 		return SearchResult{}, nil
@@ -284,28 +358,14 @@ func (s *EnrichmentService) Search(ctx context.Context, q provider.Query) (Searc
 		return SearchResult{Matches: hit, QueriedProviders: queried}, nil
 	}
 
-	g, gctx := errgroup.WithContext(ctx)
-	var (
-		mu  sync.Mutex
-		all []provider.Match
-	)
-	for _, p := range active {
-		p := p
-		g.Go(func() error {
-			matches, err := p.Search(gctx, q)
-			if err != nil {
-				slog.Warn("provider search failed", "provider", p.Name(), "err", err)
-				s.recordProviderError(p.Name(), err)
-				return nil
-			}
-			s.recordProviderSuccess(p.Name())
-			mu.Lock()
-			all = append(all, matches...)
-			mu.Unlock()
-			return nil
-		})
+	var all []provider.Match
+	err = s.fanOut(ctx, active, q, func(_ provider.Source, matches []provider.Match, _ error) {
+		all = append(all, matches...)
+	})
+	if err != nil {
+		// Not cached: the answer is still out there.
+		return SearchResult{QueriedProviders: queried}, err
 	}
-	_ = g.Wait() // never returns an error — providers swallow theirs.
 
 	sort.SliceStable(all, func(i, j int) bool {
 		return all[i].Confidence > all[j].Confidence
@@ -377,40 +437,24 @@ func (s *EnrichmentService) SearchStream(ctx context.Context, q provider.Query) 
 
 	go func() {
 		defer close(out)
-		g, gctx := errgroup.WithContext(ctx)
-		for _, p := range active {
-			p := p
-			g.Go(func() error {
-				matches, err := p.Search(gctx, q)
-				if err != nil {
-					slog.Warn("provider search failed", "provider", p.Name(), "err", err)
-					s.recordProviderError(p.Name(), err)
-					select {
-					case out <- StreamEvent{Provider: p.Name(), Err: err}:
-					case <-gctx.Done():
-						return gctx.Err()
-					}
-					return nil
-				}
-				s.recordProviderSuccess(p.Name())
-				for i := range matches {
-					m := matches[i]
-					select {
-					case out <- StreamEvent{Provider: p.Name(), Match: &m}:
-					case <-gctx.Done():
-						return gctx.Err()
-					}
-				}
-				return nil
-			})
+		send := func(ev StreamEvent) {
+			select {
+			case out <- ev:
+			case <-ctx.Done():
+			}
 		}
-		_ = g.Wait()
+		// Every failure has its own frame, so the round's error adds nothing.
+		_ = s.fanOut(ctx, active, q, func(from provider.Source, matches []provider.Match, err error) {
+			if err != nil {
+				send(StreamEvent{Provider: from, Err: err})
+			}
+			for i := range matches {
+				send(StreamEvent{Provider: from, Match: &matches[i]})
+			}
+		})
 		// Final frame carries the provider set so the UI can render
 		// "we searched X, Y, Z" regardless of how many matches arrived.
-		select {
-		case out <- StreamEvent{Done: true, Queried: queried}:
-		case <-ctx.Done():
-		}
+		send(StreamEvent{Done: true, Queried: queried})
 	}()
 
 	return out
@@ -420,6 +464,7 @@ func (s *EnrichmentService) SearchStream(ctx context.Context, q provider.Query) 
 // the first non-empty hit. Used by the /isbn-lookup endpoint and the
 // bookdrop auto-enrich path. The order is activeProviders' — ranked
 // providers first, unranked in catalog order behind them (ADR-0011).
+// ErrNoProviderAnswered when every provider asked failed.
 func (s *EnrichmentService) LookupByISBN(ctx context.Context, isbn string) (*provider.Match, provider.Source, error) {
 	isbn = strings.TrimSpace(isbn)
 	if isbn == "" {
@@ -434,14 +479,13 @@ func (s *EnrichmentService) LookupByISBN(ctx context.Context, isbn string) (*pro
 	}
 
 	q := provider.Query{ISBN: isbn}
+	var walk poll
 	for _, p := range active {
-		matches, err := p.Search(ctx, q)
-		if err != nil {
-			slog.Warn("isbn lookup provider failed", "provider", p.Name(), "err", err)
-			s.recordProviderError(p.Name(), err)
-			continue
+		matches, err := s.ask(ctx, p, q)
+		if ctx.Err() != nil {
+			break
 		}
-		s.recordProviderSuccess(p.Name())
+		walk.count(err)
 		if len(matches) == 0 {
 			continue
 		}
@@ -453,7 +497,7 @@ func (s *EnrichmentService) LookupByISBN(ctx context.Context, isbn string) (*pro
 		}
 		return &best, p.Name(), nil
 	}
-	return nil, "", nil
+	return nil, "", walk.err(ctx)
 }
 
 // ApplyOptions controls how a provider candidate is merged onto the
@@ -577,8 +621,9 @@ func (s *EnrichmentService) ApplyMatch(ctx context.Context, book model.Book, m p
 //  1. ISBN chain — if book has an ISBN, walk LookupByISBN.
 //  2. Fan-out via Search, pick the top result if Confidence >= 70.
 //
-// Failures are swallowed — auto-enrich is best-effort and must never
-// block a successful import.
+// The error is why nothing was learned: no provider answered, or the
+// settings or the write failed. The caller is a job, and trying again later
+// is what it is for. A provider that answered with no match is not an error.
 func (s *EnrichmentService) AutoEnrich(ctx context.Context, book model.Book) (bool, error) {
 	var match *provider.Match
 	var src provider.Source

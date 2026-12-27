@@ -661,7 +661,7 @@ Candidate matches presented to the user for review before persisting. Streamed o
 
 ### Auto-enrich
 
-`EnrichmentService.AutoEnrich(ctx, book)`; headless background gap-fill triggered by [[Approve]], which reads the enable setting and queues a `bookdrop.auto_enrich` job (`task.BookDropAutoEnrich`) — the worker re-reads the book row and calls this, so nothing runs on the approving caller's goroutine and a provider that was down is retried by River. Empty-only policy carried by `ApplyOptions{OnlyEmpty: true}`, an explicit argument (ADR-0012 §2): fill blank fields, leave populated ones alone. The stored `*_locked` columns are never written by this path — they record the user's intent only. The earlier implementation synthesised a lock overlay instead and persisted it, permanently locking every auto-enriched book on every field it already had. Prefers ISBN chain; falls back to `Search` with Confidence ≥ 70 threshold. Triggers `TriggerAutoEnrichment` — ADR-0001 §3 keeps this off the in-file embedded write path.
+`EnrichmentService.AutoEnrich(ctx, book)`; headless background gap-fill triggered by [[Approve]], which reads the enable setting and queues a `bookdrop.auto_enrich` job (`task.BookDropAutoEnrich`) — the worker re-reads the book row and calls this, so nothing runs on the approving caller's goroutine and a round nobody answered (`ErrNoProviderAnswered`) is retried by River, up to eight times over about an hour. A provider that answered with no match ends the job. Empty-only policy carried by `ApplyOptions{OnlyEmpty: true}`, an explicit argument (ADR-0012 §2): fill blank fields, leave populated ones alone. The stored `*_locked` columns are never written by this path — they record the user's intent only. The earlier implementation synthesised a lock overlay instead and persisted it, permanently locking every auto-enriched book on every field it already had. Prefers ISBN chain; falls back to `Search` with Confidence ≥ 70 threshold. Triggers `TriggerAutoEnrichment` — ADR-0001 §3 keeps this off the in-file embedded write path.
 
 ### ProviderSettingsService
 
@@ -697,11 +697,13 @@ Enforced on the caller's URL **and on every redirect target**, via `coverRedirec
 
 The in-process result cache inside `EnrichmentService`, keyed by normalized `(title|author|isbn)` with a 5-minute TTL. Exists to protect provider quota — Google Books allows roughly 100 requests per 100s per IP, and an admin tabbing between books burns that fast.
 
+Holds only what a provider said: a round nobody answered or the caller left is not cached (ADR-0013 §5).
+
 Its freshness rules are asymmetric and worth knowing before relying on either entry point: **`Search` is cached, `SearchStream` is not**, and editing provider settings does **not** invalidate it, so an admin who fixes an API key can still see a stale match list until the TTL lapses. This is pinned by tests rather than changed — the quota protection is deliberate — but it is a property callers must know, not one they can discover from a signature.
 
 ### Graceful degrade
 
-Fan-out policy: per-provider error → log + write to health table + return nil from goroutine; siblings unaffected. `errgroup` is used purely for ctx propagation (client disconnect cancels all in-flight HTTP calls), **not** for error short-circuit. `_ = g.Wait()` is deliberate. ADR-0013. Don't "fix" it.
+Fan-out policy: per-provider error → log + write to health table; siblings unaffected, and one answer is enough for a result. When every provider asked has failed, the round is `ErrNoProviderAnswered`, never "no match". A provider with nothing to ask (`provider.ErrNotAsked`) and a caller who left count as neither. `EnrichmentService.fanOut` is the one place this lives. ADR-0013.
 
 **Selection degrades closed, execution degrades open** (ADR-0013 §4). A provider that fails mid-fan-out is skipped and the rest continue; a failure to read `provider_settings` — which decides who runs at all — fails the search instead, rather than querying providers an admin disabled.
 

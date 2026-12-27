@@ -79,12 +79,12 @@ func (h *Hardcover) Search(ctx context.Context, q Query) ([]Match, error) {
 	// No token means we can't hit the API at all — bail silently so the
 	// fan-out doesn't produce a noisy error frame.
 	if token == "" {
-		return nil, nil
+		return nil, ErrNotAsked
 	}
 
 	query := buildHardcoverQuery(q)
 	if query == "" {
-		return nil, nil
+		return nil, ErrNotAsked
 	}
 
 	body, err := json.Marshal(map[string]any{

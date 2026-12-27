@@ -8,6 +8,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 )
 
 // Source tags identify the origin of a match in the UI ("google_books", etc.).
@@ -81,7 +82,14 @@ type Match struct {
 	Confidence int
 }
 
+// ErrNotAsked is returned by a provider that sent no request: it is missing
+// its token, or the query holds nothing it can search by. That is neither an
+// answer nor a failure, and an empty result would claim it was one.
+var ErrNotAsked = errors.New("provider: nothing to ask")
+
 // Provider is the strategy interface implemented per external source.
+// Search returns no matches and no error only when the source was asked and
+// had none.
 type Provider interface {
 	Name() Source
 	Search(ctx context.Context, q Query) ([]Match, error)

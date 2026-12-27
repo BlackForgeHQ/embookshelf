@@ -35,7 +35,7 @@ func (*GoodReads) Name() Source { return SourceGoodReads }
 func (g *GoodReads) Search(ctx context.Context, q Query) ([]Match, error) {
 	query := buildGoodreadsQuery(q)
 	if query == "" {
-		return nil, nil
+		return nil, ErrNotAsked
 	}
 	u := fmt.Sprintf(
 		"https://www.goodreads.com/search?q=%s&search_type=books",

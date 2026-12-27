@@ -29,7 +29,7 @@ func (*DuckDuckGo) Name() Source { return SourceDuckDuckGo }
 func (d *DuckDuckGo) Search(ctx context.Context, q Query) ([]Match, error) {
 	queryStr := buildDDGQuery(q)
 	if queryStr == "" {
-		return nil, nil
+		return nil, ErrNotAsked
 	}
 	u := fmt.Sprintf(
 		"https://api.duckduckgo.com/?q=%s&format=json&no_html=1&no_redirect=1&t=embookshelf",
