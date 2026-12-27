@@ -68,13 +68,10 @@ func (s Staging) Dir(bookID string) (string, error) {
 // whole book directory — go on working unchanged.
 //
 // It is in the path at all because a superseded worker must be unable to
-// touch the live run's bytes, and two things make that more than tidiness
-// (ADR-0031). WriteSegment below is os.WriteFile, which is not atomic, so
-// a stale write over a live segment can leave a truncated file that
-// finalize will happily concatenate. And the plan itself can differ
-// between generations — a different voice, engine or segmentation cap —
-// so generation-1 bytes landing at generation-2's path would ship the
-// wrong voice with nothing to say so.
+// touch the live run's bytes (ADR-0031): the plan can differ between
+// generations — a different voice, engine or segmentation cap — so
+// generation-1 bytes landing at generation-2's path would ship the wrong
+// voice with nothing to say so.
 func (s Staging) SegmentPath(bookID string, generation, seq int) (string, error) {
 	dir, err := s.Dir(bookID)
 	if err != nil {
@@ -85,7 +82,8 @@ func (s Staging) SegmentPath(bookID string, generation, seq int) (string, error)
 
 // WriteSegment stages one segment's frames and returns where they landed.
 // Creates the run's directory on the way, so a caller never has to know
-// whether this is the first segment of the run.
+// whether this is the first segment of the run. Written beside its final
+// path and renamed, so a segment that exists is a whole one.
 func (s Staging) WriteSegment(bookID string, generation, seq int, frames []byte) (string, error) {
 	path, err := s.SegmentPath(bookID, generation, seq)
 	if err != nil {
@@ -94,10 +92,23 @@ func (s Staging) WriteSegment(bookID string, generation, seq int, frames []byte)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", fmt.Errorf("create staging dir: %w", err)
 	}
-	if err := os.WriteFile(path, frames, 0o600); err != nil {
+	if err := os.WriteFile(path+".tmp", frames, 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(path+".tmp", path); err != nil {
 		return "", err
 	}
 	return path, nil
+}
+
+// ReadSegment returns what WriteSegment staged for one segment, or an
+// error when there is nothing there.
+func (s Staging) ReadSegment(bookID string, generation, seq int) ([]byte, error) {
+	path, err := s.SegmentPath(bookID, generation, seq)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
 }
 
 // Clean removes a book's staged segments. The one deleter: cancel,

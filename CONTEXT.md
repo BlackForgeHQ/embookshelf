@@ -807,9 +807,11 @@ They share the three state sets, which are the only statement of "which states m
 
 - `LiveStates` (pending, running) — a run that can still move under its own steam; the `From` guard on every transition a concluded run must refuse.
 - `TerminalStates` (ready, failed, canceled) — concluded. Rendered into SQL through `StateStrings` for the [[Staging area]] reclaim predicate and `Start`'s replaceable-run guard, the same way `Transition.FromStrings` renders a transition's `From`.
-- `SealedStates` (ready, canceled) — an outcome nothing may add to. Both workers ask `state.Sealed()`: the segment worker to skip before an engine call, finalize to refuse to assemble, sweeping staging if the reason is a cancel.
+- `SealedStates` (ready, canceled) — an outcome nothing may add to. The segment worker asks `state.Sealed()` before an engine call and Retry before it queues anything.
 
 Sealed is Terminal minus `failed`, and that one state is the whole reason there are two dispositions: a failed run has concluded, and it is also exactly what Retry acts on.
+
+Which moves a run may make is one declaration too: `model.AudiobookWrite(to)` returns the transition with every state it is allowed from, as `RenditionWrite` does for the [[Rendition lifecycle]]. A concluded run moves nowhere except `failed → running`, on Retry, so a worker reporting late cannot mark a finished narration failed. `AudiobookService.transition` answers moved, refused or error, and callers that act on the move check it: Cancel deletes the staged audio only when the cancel landed.
 
 ### Run generation
 
@@ -829,7 +831,7 @@ Boundaries come from EPUB spine items, titles from a `toc.ncx` / EPUB3 `nav` par
 
 The split itself happens twice: once at plan time, and again in every segment job, because the EPUB stays the source of truth for what a character range contains rather than a stored copy of the prose. Both go through `service.SegmentBook` at the run's own pinned cap, so the two cannot disagree by construction, and `service.SegmentTextAt` refuses a segment whose re-extracted range is not the one the planner stored. That check is the [[Alignment map]] earning its storage: a book re-uploaded with a paragraph added keeps its segment count and moves every later offset, which the segment-count comparison this replaced waved through and narrated from text nobody planned.
 
-Chapter granularity is load-bearing twice over: a book-length job would outlive River's ~1h JobRescuer window and be silently re-run and re-billed, and a failure at call 170 of 180 would otherwise cost the whole book. On failure the run fails but every completed segment is retained; Retry re-enqueues every segment that is not `done` — `running` and `retrying` included, since a worker or a queue that gave up leaves a row nothing else will move.
+Chapter granularity is load-bearing twice over: a book-length job would outlive River's ~1h JobRescuer window and be silently re-run and re-billed, and a failure at call 170 of 180 would otherwise cost the whole book. On failure the run fails but every completed segment is retained; Retry re-enqueues every segment that is not `done` — `running` and `retrying` included, since a worker or a queue that gave up leaves a row nothing else will move. It does so on a `running` run too: the segment and finalize jobs are `jobs.Exclusive`, so whatever is still in flight is not bought twice. A result that could not be saved goes back to the queue, and the next try reads the audio from the [[Staging area]] instead of calling the engine again.
 
 A segment's states are `pending → running → done`, or `failed`, or **`retrying`** — the one the queue is going to try again (ADR-0032). It is a state rather than a flavour of failure because [[Coverage]] counts `failed` as settled and a settled failure concludes the run: a sibling landing while a retry was still in flight therefore failed a run whose segments all eventually succeeded, and the retry that then arrived was a no-op against a run the disposition refuses to act on. The worker writes `retrying` for a transient failure while attempts remain and `failed` on the last one, so the deferral lasts exactly as long as something is still going to run. Which attempt it is comes from `jobs.Attempt{Number, Max}`, a plain value the [[Job registry]]'s River adapter fills in for every work function — `internal/task` still does not import River.
 
@@ -853,7 +855,7 @@ Persisted from the first version even though cross-rendition sync itself is defe
 
 `${DATA_PATH}/audiobooks/{book_id}/{generation}/`; where per-Segment MP3s live until finalize concatenates them. Local filesystem, outside `storage.Storage`, following the `coverstore` precedent for derived bytes — the output is not a library artifact until it is finished.
 
-Scoped by [[Run generation]] so a superseded worker physically cannot touch the live run's bytes: `WriteSegment` is `os.WriteFile`, which is not atomic, and the two plans can differ in voice, engine or cap, so the same `seq` of two runs is not the same audio. Clean and the sweep still take the whole book directory, and finalize reads each segment back by the `staged_path` on its row rather than deriving one.
+Scoped by [[Run generation]] so a superseded worker physically cannot touch the live run's bytes: the two plans can differ in voice, engine or cap, so the same `seq` of two runs is not the same audio. Clean and the sweep still take the whole book directory, and finalize reads each segment back by the `staged_path` on its row rather than deriving one.
 
 Finalize joins the frames byte-wise (same engine, voice and settings across a run, so no transcode and no muxer), writes ID3v2 `CTOC`/`CHAP` chapter frames plus standard tags and cover art, hands the single file to `Placer`, and clears staging.
 
@@ -863,7 +865,7 @@ MP3 rather than M4B because every engine emits MP3 and none emits M4B; M4B needs
 
 ### Reconcile-on-read
 
-Where a stranded [[Audiobook run]] recovers. `AudiobookService.Status` reads the run and its [[Coverage]] and applies `NextForRun` before it answers, so the poll the UI already makes every four seconds is also what re-dispatches a finalize job a crash lost. `Retry` asks the sibling rule — `NextForRecovery`, see [[Run disposition]] — first, ahead of its already-running and nothing-outstanding refusals, both of which used to fire on precisely the stranded run.
+Where a stranded [[Audiobook run]] recovers. `AudiobookService.Status` reads the run and its [[Coverage]] and applies `NextForRun` before it answers, so the poll the UI already makes every four seconds is also what re-dispatches a finalize job a crash lost. `Retry` asks the sibling rule — `NextForRecovery`, see [[Run disposition]] — first, ahead of its nothing-outstanding refusal, which used to fire on precisely the stranded run. Eight polls ask for one finalize, not eight: the job is `jobs.Exclusive` per [[Run generation]]. The cost is that a finalize killed with the process stays "running" in the queue until River rescues it, up to an hour.
 
 Chosen over the two alternatives deliberately. It cannot live in the write alone: `RecordSegment` commits to Postgres and the finalize job goes to River, two systems no transaction spans. And a sweeper would be a second schedule carrying a second copy of the completeness rule, running hourly, for an observation already happening on every page load. Best effort by construction — a queue that is down costs the recovery, not the read.
 

@@ -42,6 +42,8 @@ A segment stages to `${DATA_PATH}/audiobooks/{book_id}/{generation}/seg-{seq}.mp
 
 Two reasons it is worth a directory level. `Staging.WriteSegment` is `os.WriteFile`, which is not atomic, so a stale write over a live segment can leave a truncated file that finalize concatenates without complaint. And the plans can genuinely differ — a regeneration may pick another voice, engine or segmentation cap — so the same `seq` of two generations is not the same audio, and generation-1 bytes landing at generation-2's path would ship the wrong voice with nothing anywhere to say so.
 
+*Amended (2026-12-27).* `WriteSegment` now writes beside the final path and renames, so a staged segment that exists is a whole one. That lets a worker whose result could not be saved read its own audio back on the next try instead of buying it again, and is why deleting a narration also clears its staging: the next run counts generations from 1 again. The finalize job carries the generation too.
+
 Nothing downstream had to change. Segment rows carry their own `staged_path`, so finalize never derives a path; `Clean(bookID)` and the hourly `Sweep` operate on the whole book directory and keep working unchanged.
 
 ### 5. The column defaults to 0, and that is load-bearing at deploy time

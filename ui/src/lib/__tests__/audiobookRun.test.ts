@@ -109,6 +109,7 @@ describe("runView affordances", () => {
   // a cancelled run — the user asked for it to stop.
   it("offers retry on a failure and not on a cancellation", () => {
     expect(runView(run({ state: "failed" })).canRetry).toBe(true)
+    expect(runView(run({ state: "running" })).canRetry).toBe(true)
     expect(runView(run({ state: "canceled" })).canRetry).toBe(false)
     expect(runView(run({ state: "ready" })).canRetry).toBe(false)
   })

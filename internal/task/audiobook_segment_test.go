@@ -781,18 +781,40 @@ func TestSegmentHandsOverItsResultExactlyOnce(t *testing.T) {
 	}
 }
 
-// The worker cannot act on a failure to advance: its audio is already
-// staged and already paid for, so returning the error would hand River a
-// segment to buy again.
-func TestSegmentSwallowsAnAdvanceFailure(t *testing.T) {
+// A result that could not be saved leaves the run waiting on a segment
+// nothing is working on, so the queue has to try again. The audio is
+// already staged and already paid for, so the second try saves it without
+// calling the engine.
+func TestSegmentSavesItsStagedAudioOnTheNextTry(t *testing.T) {
 	h := newSegmentHarness(t)
 	h.runs.advanceErr = errors.New("db unavailable")
 
-	if err := h.run(t, 0); err != nil {
-		t.Fatalf("AudiobookSegment returned %v — River would re-buy audio already staged", err)
+	if err := h.run(t, 0); err == nil {
+		t.Fatal("AudiobookSegment reported success for a result it did not save")
 	}
-	if !h.staged(0) {
-		t.Error("the staged audio was discarded along with the error")
+	bought := h.engine.calls
+
+	h.runs.advanceErr = nil
+	if err := h.run(t, 0); err != nil {
+		t.Fatalf("second try: %v", err)
+	}
+	if h.engine.calls != bought {
+		t.Errorf("engine called %d more times for audio already staged", h.engine.calls-bought)
+	}
+	got := h.runs.recorded[len(h.runs.recorded)-1]
+	if got.State != model.SegmentDone || got.DurationMS != h.runs.recorded[0].DurationMS {
+		t.Errorf("second try saved %+v, want the first try's %+v", got, h.runs.recorded[0])
+	}
+}
+
+// A result for a plan that has been replaced has nowhere to go, and no
+// retry changes that.
+func TestSegmentDropsAResultForAReplacedPlan(t *testing.T) {
+	h := newSegmentHarness(t)
+	h.runs.advanceErr = fmt.Errorf("record segment 0: %w", repo.ErrNotFound)
+
+	if err := h.run(t, 0); err != nil {
+		t.Fatalf("AudiobookSegment: %v, want the superseded job to end quietly", err)
 	}
 }
 

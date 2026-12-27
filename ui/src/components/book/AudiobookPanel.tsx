@@ -160,6 +160,9 @@ function RunProgress({
   const cancelMut = useApiMutation(cancelAudiobook, {
     successToast: "Narration cancelled.",
   })
+  const retryMut = useApiMutation(retryAudiobook, {
+    successToast: "Trying the unfinished sections again.",
+  })
 
   const pct = view.percent
 
@@ -180,7 +183,16 @@ function RunProgress({
         This runs in the background. You can leave this page.
       </p>
       {viewer.isAdmin && view.canCancel && (
-        <div style={{ marginTop: 10 }}>
+        <div style={{ marginTop: 10, display: "flex", gap: 8 }}>
+          <Button
+            variant="outline"
+            size="sm"
+            title="For a run that has stopped moving. Finished sections are kept."
+            disabled={retryMut.isPending}
+            onClick={() => retryMut.mutate(bookId)}
+          >
+            Retry unfinished
+          </Button>
           <Button
             variant="outline"
             size="sm"

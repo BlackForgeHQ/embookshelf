@@ -290,6 +290,25 @@ func (t Transition) FromStrings() []string {
 	return StateStrings(t.From)
 }
 
+// AudiobookWrite declares the move into one state, with every state a run
+// may make it from. The one list of legal moves: callers fill in what the
+// move carries, never what it is allowed from.
+//
+// A concluded run is sealed against everything but a user's Retry, which
+// takes a failed run back to running. So a worker reporting late, on a run
+// that already has its file or that the user stopped, moves nothing.
+// Pending is not reached this way; only the repo's Start creates one.
+func AudiobookWrite(to AudiobookState) Transition {
+	from := LiveStates()
+	switch to {
+	case AudiobookPending:
+		from = nil
+	case AudiobookRunning:
+		from = []AudiobookState{AudiobookPending, AudiobookFailed}
+	}
+	return Transition{To: to, From: from}
+}
+
 // SegmentResult is everything a worker learned about one segment.
 //
 // A value rather than three repo methods, because it is the argument to

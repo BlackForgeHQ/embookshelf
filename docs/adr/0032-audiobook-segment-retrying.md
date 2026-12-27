@@ -39,7 +39,7 @@ The signature widened for all seven registered jobs rather than for the segment 
 Everything downstream already reads `retrying` correctly, and this is the audit rather than a claim:
 
 - `scanCoverage` filters `state = 'failed'` for the failed column, so `retrying` was never in it. Widening that filter is the one edit that reintroduces the bug, and it says so.
-- `ListUnfinishedSegments` (`state <> 'done'`) re-enqueues a `retrying` segment on Retry, which is the route back if the queue itself gives up on the job.
+- `ListUnfinishedSegments` (`state <> 'done'`) re-enqueues a `retrying` segment on Retry, which is the route back if the queue itself gives up on the job. *Amended (2026-12-27):* Retry used to refuse a `running` run, which is the state such a run is in, so Cancel was the only way out and it deletes the audio. Retry now accepts it, and the segment and finalize jobs are `jobs.Exclusive`, so asking for one still in flight queues nothing.
 - `MarkSegmentRunning` (`state <> 'done'`) lets the retry claim the row.
 - `AudiobookFinalize` defers on any segment that is not `done`.
 - `ListStaleStaging` (`state <> 'done'`) still reclaims a run that has sat with a `retrying` segment past the TTL.

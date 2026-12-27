@@ -44,8 +44,9 @@ export function runView(a: Audiobook): RunView {
     // for as long as the run is not terminal.
     canCancel: moving,
     // Retry re-enqueues only the segments that never finished. On a
-    // cancelled run that would resume something the user stopped.
-    canRetry: a.state === "failed",
+    // cancelled run that would resume something the user stopped. On a
+    // running one it is the way out when a section has stalled.
+    canRetry: moving || a.state === "failed",
     canRegenerate: !moving,
     // A pending run has produced nothing to describe yet.
     showProvenance: a.state !== "pending",

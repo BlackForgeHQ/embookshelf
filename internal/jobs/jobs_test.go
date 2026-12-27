@@ -34,7 +34,14 @@ func TestJobKindsAndPayloadsAreTheStoredOnes(t *testing.T) {
 			"audiobook.segment",
 			`{"book_id":"b1","seq":7,"generation":2}`,
 		},
-		{jobs.AudiobookFinalizeArgs{BookID: "b1"}, "audiobook.finalize", `{"book_id":"b1"}`},
+		// Grew a generation later than the segment's. One queued before that
+		// decodes to 0 and is dropped as another run's; the next status read
+		// asks again.
+		{
+			jobs.AudiobookFinalizeArgs{BookID: "b1", Generation: 2},
+			"audiobook.finalize",
+			`{"book_id":"b1","generation":2}`,
+		},
 	}
 
 	for _, tc := range cases {
