@@ -1333,7 +1333,7 @@ shape, not the index. Auth column: **Public** = no gate, **Session**
 | Books | Session | `GET PATCH DELETE /books/:id`, `GET /books`, `GET /books/:id/cover`, `GET /books/:id/file`, `GET /books/:id/pages`, `GET /books/:id/pages/:n`, `POST /books/:id/progress`, `POST DELETE /books/:id/shelves/:slug`, `POST /books/:id/send/:deviceId` |
 | Shelves | Session | `GET POST /shelves`, `PATCH DELETE /shelves/:slug` |
 | BookDrop | Session | `GET /bookdrop`, `GET /bookdrop/:id/cover`, `POST /bookdrop/upload`, `DELETE /bookdrop/processed`, `POST /bookdrop/:id/approve`, `POST /bookdrop/:id/reject` |
-| Enrichment | Session | `GET /books/:id/enrich`, `GET /books/:id/enrich/stream` (SSE), `PUT /books/:id/metadata`, `PUT /books/:id/metadata/locks`, `POST /books/metadata/isbn-lookup`, `POST /books/:id/cover-from-url` |
+| Enrichment | Session | `GET /books/:id/enrich`, `GET /books/:id/enrich/stream` (SSE), `PUT /books/:id/metadata`, `POST /books/:id/metadata/preview` (what that PUT would change), `PUT /books/:id/metadata/locks`, `POST /books/metadata/isbn-lookup`, `POST /books/:id/cover-from-url` |
 | Stats | Session | `GET /stats`, `GET /stats/reading` |
 | Devices | Session | `GET POST /devices`, `DELETE /devices/:id` |
 | Annotations | Session | `GET /annotations` (recent), `GET POST /books/:id/annotations`, `PATCH DELETE /annotations/:id` |

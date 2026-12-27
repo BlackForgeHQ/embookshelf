@@ -214,6 +214,39 @@ type applyMetadataReq struct {
 	ApplyCover      bool     `json:"applyCover,omitempty"`
 }
 
+func (r applyMetadataReq) match() provider.Match {
+	return provider.Match{
+		Source:      provider.Source(r.Source),
+		SourceID:    r.SourceID,
+		Title:       r.Title,
+		Authors:     r.Authors,
+		Description: r.Description,
+		Publisher:   r.Publisher,
+		Year:        r.Year,
+		ISBN:        r.ISBN,
+		Series:      r.Series,
+		Categories:  r.Categories,
+		Language:    r.Language,
+		CoverURL:    r.CoverURL,
+	}
+}
+
+func (r applyMetadataReq) options() service.ApplyOptions {
+	return service.ApplyOptions{MergeCategories: r.MergeCategories, ApplyCover: r.ApplyCover}
+}
+
+// EnrichPreviewMatch says what EnrichApplyMatch would change if it were sent
+// the same body, and writes nothing.
+func (h *Handler) EnrichPreviewMatch(c *gin.Context, s bookScope) {
+	var body applyMetadataReq
+	if !bindJSON(c, &body) {
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"changes": service.PreviewMatch(s.Book, body.match(), body.options()),
+	})
+}
+
 // EnrichApplyMatch persists a user-selected provider match onto the
 // book, respecting per-field locks and optionally unioning categories
 // or pulling the cover.
@@ -223,25 +256,8 @@ func (h *Handler) EnrichApplyMatch(c *gin.Context, s bookScope) {
 		return
 	}
 
-	match := provider.Match{
-		Source:      provider.Source(body.Source),
-		SourceID:    body.SourceID,
-		Title:       body.Title,
-		Authors:     body.Authors,
-		Description: body.Description,
-		Publisher:   body.Publisher,
-		Year:        body.Year,
-		ISBN:        body.ISBN,
-		Series:      body.Series,
-		Categories:  body.Categories,
-		Language:    body.Language,
-		CoverURL:    body.CoverURL,
-	}
-
-	_, err := h.enrich.ApplyMatch(c.Request.Context(), s.Book.ID, match, service.ApplyOptions{
-		MergeCategories: body.MergeCategories,
-		ApplyCover:      body.ApplyCover,
-	}, service.TriggerApplyEnrichment)
+	_, err := h.enrich.ApplyMatch(c.Request.Context(), s.Book.ID,
+		body.match(), body.options(), service.TriggerApplyEnrichment)
 
 	// The write's result goes to the seam whole: it maps a fatal error to
 	// a status and a degradation to warnings on the 200. The reload it

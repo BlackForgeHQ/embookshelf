@@ -137,6 +137,7 @@ func (h *Handler) Engine() *gin.Engine {
 			authed.GET("/books/:id/enrich", h.bookScoped(h.EnrichSearch))
 			authed.GET("/books/:id/enrich/stream", h.bookScoped(h.EnrichStream))
 			authed.PUT("/books/:id/metadata", h.bookScoped(h.EnrichApplyMatch))
+			authed.POST("/books/:id/metadata/preview", h.bookScoped(h.EnrichPreviewMatch))
 			authed.PUT("/books/:id/metadata/locks", h.bookScoped(h.EnrichToggleFieldLocks))
 			authed.POST("/books/metadata/isbn-lookup", h.userScoped(h.EnrichISBNLookup))
 			authed.POST("/books/:id/cover-from-url", h.bookScoped(h.EnrichApplyCover))

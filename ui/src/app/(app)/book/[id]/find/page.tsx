@@ -356,6 +356,7 @@ export default function FindMetadata() {
         <div className="hidden xl:block">
           {selected && (
             <CompareApplyPanel
+              key={`${selected.source}:${selected.sourceId}`}
               book={b}
               match={selected}
               onClose={() => setSelected(null)}

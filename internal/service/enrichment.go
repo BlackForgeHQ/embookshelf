@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -599,6 +600,67 @@ func (o ApplyOptions) applyTo(book *model.Book, m provider.Match) {
 	}
 }
 
+// MatchChange is one field in which a match differs from the book.
+type MatchChange struct {
+	Field   string `json:"field"`
+	Current string `json:"current"`
+	Next    string `json:"next"`
+	// Locked: applying the match leaves the field as it is.
+	Locked bool `json:"locked"`
+}
+
+// matchFields are the fields a match can change, in the order they are shown.
+var matchFields = []struct {
+	name  string
+	value func(*model.Book) string
+}{
+	{"title", func(b *model.Book) string { return b.Title }},
+	{"author", func(b *model.Book) string { return b.Author }},
+	{"description", func(b *model.Book) string { return b.Description }},
+	{"publisher", func(b *model.Book) string { return b.Publisher }},
+	{"year", func(b *model.Book) string {
+		if b.Year == 0 {
+			return ""
+		}
+		return strconv.Itoa(b.Year)
+	}},
+	{"isbn", func(b *model.Book) string { return b.ISBN }},
+	{"isbn10", func(b *model.Book) string { return b.ISBN10 }},
+	{"series", func(b *model.Book) string { return b.Series }},
+	{"language", func(b *model.Book) string { return b.Language }},
+	{"categories", func(b *model.Book) string { return strings.Join(b.Genres, ", ") }},
+}
+
+// PreviewMatch says what ApplyMatch would change, by applying the match to
+// copies of the book: once as it is, and once with nothing locked, to show
+// what a lock keeps out. It holds no rule of its own about either. A cover is
+// always listed, since nobody has looked at the one behind the address yet.
+func PreviewMatch(book model.Book, m provider.Match, opts ApplyOptions) []MatchChange {
+	applied, unlocked := book, book
+	unlocked.Locks = model.BookLocks{}
+	opts.applyTo(&applied, m)
+	opts.applyTo(&unlocked, m)
+
+	changes := []MatchChange{}
+	for _, f := range matchFields {
+		current, next := f.value(&book), f.value(&unlocked)
+		if current != next {
+			changes = append(changes, MatchChange{f.name, current, next, f.value(&applied) != next})
+		}
+	}
+	if opts.takesCover(&book, m) || opts.takesCover(&unlocked, m) {
+		changes = append(changes, MatchChange{
+			Field: "cover", Next: m.CoverURL, Locked: !opts.takesCover(&book, m),
+		})
+	}
+	return changes
+}
+
+// takesCover reports whether the match's cover would replace the book's.
+func (o ApplyOptions) takesCover(book *model.Book, m provider.Match) bool {
+	return o.ApplyCover && o.writable(book, model.LockCover, book.HasCover) && strings.TrimSpace(m.CoverURL) != ""
+}
+
 // ApplyMatch merges the provider candidate onto the book and persists
 // the result. Locked fields are preserved; categories merge or replace
 // depending on options. Returns the refreshed book.
@@ -628,7 +690,7 @@ func (s *EnrichmentService) ApplyMatch(ctx context.Context, bookID string, m pro
 	}
 	book := out.Book
 
-	if opts.ApplyCover && opts.writable(&book, model.LockCover, book.HasCover) && strings.TrimSpace(m.CoverURL) != "" {
+	if opts.takesCover(&book, m) {
 		if _, err := s.ImportCoverFromURL(ctx, book.ID, m.CoverURL); err != nil {
 			slog.Warn("apply match cover import", "book", book.ID, "err", err)
 		}

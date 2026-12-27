@@ -1,127 +1,123 @@
+// @vitest-environment jsdom
 // ui/src/components/__tests__/CompareApplyPanel.test.tsx
-import { describe, expect, it } from "vitest"
-
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import {
-  buildApplyBody,
-  buildDiffRows,
-} from "../metadata/CompareApplyPanel"
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+
+import { CompareApplyPanel, buildApplyBody } from "../metadata/CompareApplyPanel"
 import type { BookDetail } from "@/api/books"
-import type { EnrichMatch } from "@/api/enrich"
+import type { EnrichMatch, MatchChange } from "@/api/enrich"
+import { bookQueryKey } from "@/api/books"
 
-const baseBook: BookDetail = {
-  id: "b1",
-  libraryId: "lib",
-  title: "Old Title",
-  author: "Old Author",
-  format: "EPUB",
-  year: 1999,
-  progress: 0,
-  rating: 0,
-  palette: "default",
-  description: "old desc",
-  isbn: "",
-  publisher: "Old Pub",
-  series: "",
-  genres: [],
-  moods: [],
-  tags: [],
-  hasCover: false,
-  addedAt: "2025-01-01",
-  shelves: [],
-  locks: { description: true },
-}
+const book = { id: "b1", title: "Old Title", hasCover: false } as BookDetail
 
-const baseMatch: EnrichMatch = {
+const match: EnrichMatch = {
   source: "google_books",
   sourceId: "g1",
   title: "New Title",
   authors: ["New Author"],
   description: "new desc",
-  publisher: "New Pub",
   year: 2024,
-  isbn: "9780132350884",
-  series: "",
-  categories: ["Fiction"],
-  language: "en",
+  isbn: "0306406152",
   coverUrl: "https://example.com/cover.jpg",
   confidence: 92,
 }
 
-describe("buildDiffRows", () => {
-  it("returns one row per comparable field with current/new values", () => {
-    const rows = buildDiffRows(baseBook, baseMatch)
-    const titleRow = rows.find((r) => r.field === "title")!
-    expect(titleRow.current).toBe("Old Title")
-    expect(titleRow.next).toBe("New Title")
-  })
+// What the server answers. The year's lock is called publishDate and a short
+// ISBN has a field of its own: two things the panel used to get wrong, and
+// now has no say in.
+let changes: Array<MatchChange>
+let applied: Array<unknown>
+let queryClient: QueryClient
 
-  it("pre-checks rows where current is empty and value differs", () => {
-    const rows = buildDiffRows(baseBook, baseMatch)
-    const isbn = rows.find((r) => r.field === "isbn")!
-    expect(isbn.current).toBe("")
-    expect(isbn.next).toBe("9780132350884")
-    expect(isbn.checked).toBe(true)
-    expect(isbn.disabled).toBe(false)
+beforeEach(() => {
+  changes = [
+    { field: "title", current: "Old Title", next: "New Title", locked: false },
+    { field: "year", current: "1999", next: "2024", locked: true },
+    { field: "isbn10", current: "", next: "0306406152", locked: false },
+  ]
+  applied = []
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+    if (url.endsWith("/metadata/preview"))
+      return Promise.resolve(new Response(JSON.stringify({ changes })))
+    applied.push(JSON.parse(String(init?.body)))
+    return Promise.resolve(new Response(JSON.stringify({ book })))
   })
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
-  it("pre-checks rows where unlocked AND values differ", () => {
-    const rows = buildDiffRows(baseBook, baseMatch)
-    const title = rows.find((r) => r.field === "title")!
-    expect(title.checked).toBe(true)
-  })
+const open = () =>
+  render(
+    <QueryClientProvider client={queryClient}>
+      <CompareApplyPanel
+        book={book}
+        match={match}
+        onClose={vi.fn()}
+        onApplied={vi.fn()}
+      />
+    </QueryClientProvider>
+  )
 
-  it("disables and unchecks locked rows", () => {
-    const rows = buildDiffRows(baseBook, baseMatch)
-    const desc = rows.find((r) => r.field === "description")!
-    expect(desc.disabled).toBe(true)
-    expect(desc.checked).toBe(false)
-  })
+const box = (label: string) =>
+  screen.getByRole<HTMLButtonElement>("checkbox", { name: `Apply ${label}` })
 
-  it("does not pre-check rows where values are identical", () => {
-    const rows = buildDiffRows(
-      { ...baseBook, title: "New Title" },
-      baseMatch
-    )
-    const title = rows.find((r) => r.field === "title")!
-    expect(title.checked).toBe(false)
-  })
+it("shows the server's answer and applies what is ticked of it", async () => {
+  open()
+  await screen.findByText("New Title")
+  expect(screen.getAllByRole("checkbox")).toHaveLength(3)
+  expect(box("Year").disabled).toBe(true)
+  expect(box("Year").getAttribute("aria-checked")).toBe("false")
 
-  it("includes a cover row when match has a coverUrl", () => {
-    const rows = buildDiffRows(baseBook, baseMatch)
-    const cover = rows.find((r) => r.field === "cover")
-    expect(cover).toBeDefined()
-    expect(cover!.next).toBe("https://example.com/cover.jpg")
+  fireEvent.click(box("Title"))
+  fireEvent.click(screen.getByRole("button", { name: "Apply selected" }))
+  await waitFor(() => expect(applied).toHaveLength(1))
+  expect(applied[0]).toEqual({
+    source: "google_books",
+    sourceId: "g1",
+    isbn: "0306406152",
+    applyCover: false,
   })
 })
 
-describe("buildApplyBody", () => {
-  it("includes only checked fields, leaves others undefined", () => {
-    const rows = [
-      { field: "title", current: "a", next: "b", checked: true, disabled: false },
-      { field: "description", current: "old", next: "new", checked: false, disabled: false },
-      { field: "cover", current: "", next: "https://x", checked: true, disabled: false },
-    ]
-    const body = buildApplyBody(baseMatch, rows)
-    expect(body.title).toBe("New Title")
-    expect(body.description).toBeUndefined()
-    expect(body.applyCover).toBe(true)
-    expect(body.coverUrl).toBe("https://example.com/cover.jpg")
-  })
+it("follows the book, and keeps what was unticked", async () => {
+  open()
+  await screen.findByText("New Title")
+  fireEvent.click(box("Title"))
 
-  it("includes provenance fields verbatim regardless of checks", () => {
-    const rows = [
-      { field: "title", current: "a", next: "b", checked: false, disabled: false },
-    ]
-    const body = buildApplyBody(baseMatch, rows)
-    expect(body.source).toBe("google_books")
-    expect(body.sourceId).toBe("g1")
-  })
+  changes = changes.map((c) => ({ ...c, locked: c.field === "isbn10" }))
+  await queryClient.invalidateQueries({ queryKey: bookQueryKey("b1") })
+  await waitFor(() => expect(box("ISBN-10").disabled).toBe(true))
+  expect(box("Year").getAttribute("aria-checked")).toBe("true")
+  expect(box("Title").getAttribute("aria-checked")).toBe("false")
+})
 
-  it("sets applyCover false when cover row is unchecked", () => {
-    const rows = [
-      { field: "cover", current: "", next: "https://x", checked: false, disabled: false },
-    ]
-    const body = buildApplyBody(baseMatch, rows)
-    expect(body.applyCover).toBe(false)
+it("says so when there is nothing to change", async () => {
+  changes = []
+  open()
+  await screen.findByText(/already says everything/)
+  const apply = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Apply selected",
   })
+  expect(apply.disabled).toBe(true)
+})
+
+it("sends the cover's address only with the cover", () => {
+  expect(buildApplyBody(match, ["cover", "author"])).toEqual({
+    source: "google_books",
+    sourceId: "g1",
+    authors: ["New Author"],
+    coverUrl: "https://example.com/cover.jpg",
+    applyCover: true,
+  })
+  expect(buildApplyBody(match, ["title"]).coverUrl).toBeUndefined()
 })

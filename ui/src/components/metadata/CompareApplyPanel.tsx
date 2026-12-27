@@ -1,162 +1,57 @@
 // ui/src/components/metadata/CompareApplyPanel.tsx
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 
-import type { BookDetail, LockField } from "@/api/books"
-import type { ApplyMatchBody, EnrichMatch } from "@/api/enrich"
+import type { BookDetail } from "@/api/books"
+import type { ApplyMatchBody, EnrichMatch, MatchChange } from "@/api/enrich"
 import { bookQueryKey } from "@/api/books"
-import { PROVIDER_LABELS, applyEnrichmentMatch } from "@/api/enrich"
+import {
+  PROVIDER_LABELS,
+  applyEnrichmentMatch,
+  matchPreviewQuery,
+} from "@/api/enrich"
 import { useApiMutation } from "@/api/mutation"
+import { useApiQuery } from "@/api/query"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Icon } from "@/components/Icon"
+import { Notice } from "@/components/Notice"
 
-export type DiffRow = {
-  field: string
-  current: string
-  next: string
-  checked: boolean
-  disabled: boolean
+type Field = MatchChange["field"]
+
+// What each field is called, and the part of the match that fills it. What a
+// match changes, and what a lock keeps out, is the server's to say.
+const FIELDS: Record<Field, { label: string; from: keyof ApplyMatchBody }> = {
+  title: { label: "Title", from: "title" },
+  author: { label: "Author(s)", from: "authors" },
+  description: { label: "Description", from: "description" },
+  publisher: { label: "Publisher", from: "publisher" },
+  year: { label: "Year", from: "year" },
+  isbn: { label: "ISBN-13", from: "isbn" },
+  isbn10: { label: "ISBN-10", from: "isbn" },
+  series: { label: "Series", from: "series" },
+  language: { label: "Language", from: "language" },
+  categories: { label: "Categories", from: "categories" },
+  cover: { label: "Cover", from: "coverUrl" },
 }
 
-// Field → (label, lock-key, current accessor, next accessor) — single
-// source of truth for diff rows. Order here is the rendered order.
-type FieldSpec = {
-  field: string
-  label: string
-  lockKey?: LockField
-  current: (b: BookDetail) => string
-  next: (m: EnrichMatch) => string
-}
-
-const FIELD_SPECS: ReadonlyArray<FieldSpec> = [
-  {
-    field: "title",
-    label: "Title",
-    lockKey: "title",
-    current: (b) => b.title,
-    next: (m) => m.title,
-  },
-  {
-    field: "author",
-    label: "Author(s)",
-    lockKey: "author",
-    current: (b) => b.author,
-    next: (m) => m.authors.join(", "),
-  },
-  {
-    field: "description",
-    label: "Description",
-    lockKey: "description",
-    current: (b) => b.description ?? "",
-    next: (m) => m.description ?? "",
-  },
-  {
-    field: "publisher",
-    label: "Publisher",
-    lockKey: "publisher",
-    current: (b) => b.publisher ?? "",
-    next: (m) => m.publisher ?? "",
-  },
-  {
-    field: "year",
-    label: "Year",
-    current: (b) => (b.year ? String(b.year) : ""),
-    next: (m) => (m.year ? String(m.year) : ""),
-  },
-  {
-    field: "isbn",
-    label: "ISBN",
-    lockKey: "isbn",
-    current: (b) => b.isbn ?? "",
-    next: (m) => m.isbn ?? "",
-  },
-  {
-    field: "series",
-    label: "Series",
-    lockKey: "series",
-    current: (b) => b.series ?? "",
-    next: (m) => m.series ?? "",
-  },
-  {
-    field: "language",
-    label: "Language",
-    lockKey: "language",
-    current: (b) => b.language ?? "",
-    next: (m) => m.language ?? "",
-  },
-  {
-    field: "categories",
-    label: "Categories",
-    lockKey: "genres",
-    current: (b) => b.genres.join(", "),
-    next: (m) => (m.categories ?? []).join(", "),
-  },
-]
-
-export function buildDiffRows(
-  book: BookDetail,
-  match: EnrichMatch
-): Array<DiffRow> {
-  const locks = book.locks ?? {}
-  const rows: Array<DiffRow> = FIELD_SPECS.map((spec) => {
-    const current = spec.current(book)
-    const next = spec.next(match)
-    const locked = !!(spec.lockKey && locks[spec.lockKey])
-    const differs = current !== next && next !== ""
-    return {
-      field: spec.field,
-      current,
-      next,
-      // Pre-check when (a) values differ AND (b) field is unlocked.
-      // Locked rows never pre-check.
-      checked: !locked && differs,
-      disabled: locked,
-    }
-  })
-  if (match.coverUrl) {
-    const coverLocked = !!locks.cover
-    rows.push({
-      field: "cover",
-      current: book.hasCover ? "(current cover)" : "",
-      next: match.coverUrl,
-      checked: !coverLocked,
-      disabled: coverLocked,
-    })
-  }
-  return rows
-}
-
+/** The match cut down to the chosen fields. The rest of the book stays. */
 export function buildApplyBody(
   match: EnrichMatch,
-  rows: ReadonlyArray<DiffRow>
+  fields: ReadonlyArray<Field>
 ): ApplyMatchBody {
-  const checked = (field: string) =>
-    rows.find((r) => r.field === field)?.checked === true
-  // Always carry provider provenance. Server respects per-field locks
-  // and we further opt fields in via per-field presence below.
-  const body: ApplyMatchBody = {
+  const chosen = new Set<string>(fields.map((f) => FIELDS[f].from))
+  return {
+    ...Object.fromEntries(
+      Object.entries(match).filter(([key]) => chosen.has(key))
+    ),
     source: match.source,
     sourceId: match.sourceId,
-    title: match.title,
-    authors: match.authors,
+    applyCover: fields.includes("cover"),
   }
-  if (checked("title")) body.title = match.title
-  else delete (body as Partial<ApplyMatchBody>).title
-  if (checked("author")) body.authors = match.authors
-  else delete (body as Partial<ApplyMatchBody>).authors
-  if (checked("description")) body.description = match.description
-  if (checked("publisher")) body.publisher = match.publisher
-  if (checked("year")) body.year = match.year
-  if (checked("isbn")) body.isbn = match.isbn
-  if (checked("series")) body.series = match.series
-  if (checked("language")) body.language = match.language
-  if (checked("categories")) body.categories = match.categories
-  body.coverUrl = match.coverUrl
-  body.applyCover = checked("cover")
-  return body
 }
 
+/** Give it a `key` per match: what the user unticked was about that match. */
 export function CompareApplyPanel({
   book,
   match,
@@ -169,21 +64,15 @@ export function CompareApplyPanel({
   onApplied: () => void
 }) {
   const queryClient = useQueryClient()
-  const [rows, setRows] = useState<Array<DiffRow>>(() =>
-    buildDiffRows(book, match)
-  )
-
-  // Re-seed rows when a different match is selected. setState-in-effect
-  // is intentional (prop→state sync, not a cascading render). We
-  // intentionally exclude `book` from the deps — a refetch (SSE
-  // invalidation, etc.) creates a new `book` reference but the user's
-  // in-progress checkbox state must survive across those refetches.
-  useEffect(() => {
-    // Deliberate: setState inside an effect, syncing React state from an
-    // external source.
-    setRows(buildDiffRows(book, match))
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- rebuilds the diff when a new match arrives; book changes reach it through that same match
-  }, [match])
+  const preview = useApiQuery(matchPreviewQuery(book.id, match))
+  // Only what was unticked is kept, so it survives a reload of the preview.
+  const [skipped, setSkipped] = useState<ReadonlyArray<Field>>([])
+  const rows = (preview.data ?? []).map((r) => ({
+    ...r,
+    label: FIELDS[r.field].label,
+    checked: !r.locked && !skipped.includes(r.field),
+  }))
+  const chosen = rows.filter((r) => r.checked).map((r) => r.field)
 
   const applyMut = useApiMutation(applyEnrichmentMatch, {
     successToast: () => {
@@ -197,12 +86,10 @@ export function CompareApplyPanel({
     },
   })
 
-  const toggle = (field: string, next: boolean) =>
-    setRows((prev) =>
-      prev.map((r) => (r.field === field ? { ...r, checked: next } : r))
+  const toggle = (field: Field, next: boolean) =>
+    setSkipped((prev) =>
+      next ? prev.filter((f) => f !== field) : [...prev, field]
     )
-
-  const checkedCount = rows.filter((r) => r.checked && !r.disabled).length
 
   return (
     <aside
@@ -227,6 +114,13 @@ export function CompareApplyPanel({
       </header>
 
       <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
+        {preview.isPending && <p className="t-small italic">Comparing…</p>}
+        {preview.error && <Notice>{preview.error.message}</Notice>}
+        {preview.data?.length === 0 && (
+          <p className="t-small italic">
+            The book already says everything this match does.
+          </p>
+        )}
         {rows.map((r) => (
           <div
             key={r.field}
@@ -234,18 +128,14 @@ export function CompareApplyPanel({
           >
             <label className="mb-2 flex items-center justify-between gap-3">
               <span className="t-label flex items-center gap-1.5">
-                {FIELD_SPECS.find((s) => s.field === r.field)?.label ??
-                  (r.field === "cover" ? "Cover" : r.field)}
-                {r.disabled && <Icon name="lock" size={10} />}
+                {r.label}
+                {r.locked && <Icon name="lock" size={10} />}
               </span>
               <Checkbox
                 checked={r.checked}
-                disabled={r.disabled}
+                disabled={r.locked}
                 onCheckedChange={(c) => toggle(r.field, c === true)}
-                aria-label={`Apply ${
-                  FIELD_SPECS.find((s) => s.field === r.field)?.label ??
-                  (r.field === "cover" ? "Cover" : r.field)
-                }`}
+                aria-label={`Apply ${r.label}`}
               />
             </label>
             {r.field === "cover" ? (
@@ -293,7 +183,7 @@ export function CompareApplyPanel({
 
       <footer className="flex items-center justify-between gap-2 border-t border-(--color-rule-soft) p-4">
         <span className="t-small">
-          {checkedCount} field{checkedCount === 1 ? "" : "s"} selected
+          {chosen.length} field{chosen.length === 1 ? "" : "s"} selected
         </span>
         <div className="flex gap-2">
           <Button
@@ -309,10 +199,10 @@ export function CompareApplyPanel({
             onClick={() =>
               applyMut.mutate({
                 bookId: book.id,
-                body: buildApplyBody(match, rows),
+                body: buildApplyBody(match, chosen),
               })
             }
-            disabled={applyMut.isPending || checkedCount === 0}
+            disabled={applyMut.isPending || chosen.length === 0}
           >
             {applyMut.isPending ? "Applying…" : "Apply selected"}
           </Button>

@@ -1,6 +1,8 @@
 import { api } from "./client"
+import { bookQueryKey } from "./books"
 import { bookChanged } from "./facts"
 import { defineMutation } from "./mutation"
+import { defineQuery } from "./query"
 import type { BookDetail } from "./books"
 
 // Mirrors internal/handler/enrich.go enrichMatchDTO.
@@ -113,12 +115,51 @@ export function streamEnrichment(
 }
 
 // ApplyMatchBody mirrors internal/handler/enrich.go applyMetadataReq.
-// All optional provider-derived fields are forwarded verbatim; the
-// server consults per-field locks before writing.
-export type ApplyMatchBody = Omit<EnrichMatch, "confidence"> & {
+// A field that is left out stays as it is; the server consults per-field
+// locks before writing the others.
+export type ApplyMatchBody = Partial<Omit<EnrichMatch, "confidence">> & {
   mergeCategories?: boolean
   applyCover?: boolean
 }
+
+// Mirrors service.MatchChange, one field in which a match differs from the
+// book, and matchFields, the names it goes by.
+export type MatchChange = {
+  field:
+    | "title"
+    | "author"
+    | "description"
+    | "publisher"
+    | "year"
+    | "isbn"
+    | "isbn10"
+    | "series"
+    | "language"
+    | "categories"
+    | "cover"
+  current: string
+  next: string
+  /** Applying the match leaves this field as it is. */
+  locked: boolean
+}
+
+/** What applying the whole match would change. */
+export const matchPreviewQuery = (bookId: string, match: EnrichMatch) =>
+  defineQuery<Array<MatchChange>>({
+    // Under the book's key, because it changes with the book: a lock set in
+    // another tab has to show here.
+    key: [...bookQueryKey(bookId), "match-preview", match],
+    fn: async () => {
+      const { changes } = await api<{ changes: Array<MatchChange> }>(
+        `/api/v1/books/${bookId}/metadata/preview`,
+        {
+          method: "POST",
+          body: JSON.stringify({ ...match, applyCover: true }),
+        }
+      )
+      return changes
+    },
+  })
 
 export const applyEnrichmentMatch = defineMutation({
   fn: async (args: {

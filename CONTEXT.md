@@ -663,7 +663,7 @@ Lived in its own `internal/extractor/` package until it had one caller and no se
 
 ### Prospective metadata
 
-Candidate matches presented to the user for review before persisting. Streamed over SSE via `EnrichStream` so fast providers render in <1s while slow scrapers fill in (ADR-0009). Distinct from auto-enrich's headless gap-fill (ADR-0012) and from `LookupByISBN`'s short-circuit chain (ADR-0011).
+Candidate matches presented to the user for review before persisting. Streamed over SSE via `EnrichStream` so fast providers render in <1s while slow scrapers fill in (ADR-0009). Distinct from auto-enrich's headless gap-fill (ADR-0012) and from `LookupByISBN`'s short-circuit chain (ADR-0011). What a candidate would change is the server's to say: `PreviewMatch` applies it to a copy of the book with the same merge `ApplyMatch` writes with, so the compare panel holds no rule about locks or ISBN forms.
 
 ### ISBN chain
 
