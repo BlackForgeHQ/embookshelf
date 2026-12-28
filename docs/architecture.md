@@ -1537,6 +1537,10 @@ empty, `kind=s3` library creation is disabled.
 When `OTEL_ENABLED=true` the server exports traces, metrics, and
 logs via OTLP. Standard `OTEL_*` env vars are honored too.
 
+Neither the request log nor a server span keeps a request's query string:
+reset and invite links carry their token there, and the SSO callback its
+code.
+
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `OTEL_ENABLED` | `false` | Master switch |

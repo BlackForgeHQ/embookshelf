@@ -6,10 +6,18 @@ import (
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/blackforge/embookshelf/internal/auth"
 	"github.com/blackforge/embookshelf/internal/model"
 )
+
+// dropSpanQuery blanks the query string otelgin records from v0.73 on. It
+// redacts only cloud signatures itself and has no option to leave it out.
+func dropSpanQuery(c *gin.Context) {
+	trace.SpanFromContext(c.Request.Context()).SetAttributes(attribute.String("url.query", ""))
+}
 
 func (h *Handler) Engine() *gin.Engine {
 	r := gin.New()
@@ -17,9 +25,11 @@ func (h *Handler) Engine() *gin.Engine {
 	// logger/recovery middleware runs. No-op when the global tracer
 	// provider is the default (OTEL_ENABLED=false).
 	if h.cfg.OTELEnabled {
-		r.Use(otelgin.Middleware(h.cfg.OTELServiceName))
+		r.Use(otelgin.Middleware(h.cfg.OTELServiceName), dropSpanQuery)
 	}
-	r.Use(gin.Logger())
+	// Reset and invite links carry their token in the query string, and the
+	// SSO callback its code, so neither the log nor a span may keep it.
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipQueryString: true}))
 	r.Use(gin.Recovery())
 	r.Use(noSniff())
 
