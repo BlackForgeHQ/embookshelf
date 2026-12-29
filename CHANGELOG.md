@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.18](https://github.com/BlackForgeHQ/embookshelf/compare/v0.6.17...v0.6.18) (2026-12-29)
+
+
+### Bug Fixes
+
+* **security:** keep reset and invite tokens out of logs and traces ([#496](https://github.com/BlackForgeHQ/embookshelf/issues/496)) ([57440ce](https://github.com/BlackForgeHQ/embookshelf/commit/57440cee97e8c33ebb2c52f64b086b498caf1754))
+
 ## [0.6.17](https://github.com/BlackForgeHQ/embookshelf/compare/v0.6.16...v0.6.17) (2026-12-27)
 
 
